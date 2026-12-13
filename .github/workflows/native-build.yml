@@ -1,18 +1,6 @@
 name: Native Rust Build & Release Packaging
 
 on:
-  push:
-    paths:
-      - 'native/**'
-      - 'scripts/build-native.js'
-      - 'scripts/package-release.js'
-      - '.github/workflows/native-build.yml'
-  pull_request:
-    paths:
-      - 'native/**'
-      - 'scripts/build-native.js'
-      - 'scripts/package-release.js'
-      - '.github/workflows/native-build.yml'
   workflow_dispatch:
     inputs:
       tls_impersonate:

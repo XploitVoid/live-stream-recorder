@@ -137,3 +137,6 @@ pnpm-debug.log*
 *.bak
 *.orig
 *.pid
+
+# ── Internal planning docs (keep local) ──
+docs/RUST_ROADMAP.md
