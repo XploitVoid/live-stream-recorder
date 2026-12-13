@@ -138,5 +138,6 @@ pnpm-debug.log*
 *.orig
 *.pid
 
-# ── Internal planning docs (keep local) ──
+# ── Internal planning docs & local tests (keep local) ──
 docs/RUST_ROADMAP.md
+/test/

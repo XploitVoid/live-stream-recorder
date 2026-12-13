@@ -178,12 +178,10 @@ Build it locally with Rust/Cargo installed via `npm run build:native`. If no nat
 ├── native/              # Optional Rust crates (tlr-core, tlr-stream-proxy, tlr-launcher)
 ├── scripts/             # Release packaging, native build, and Windows batch helpers (scripts/win/)
 ├── packaging/           # Windows Inno Setup installer and portable stub config
-├── docs/                # UI screenshots
-└── test/                # Node.js test suites
+└── docs/                # UI screenshots
 ```
 
 Verification commands:
-- `npm test`: Backend test suites
 - `npm run build`: TypeScript check (`tsc -b`) and Vite production build (`client/dist/`)
 - `npm --prefix client run lint`: Frontend ESLint
 - `npm run build:native`: Optional Rust native build

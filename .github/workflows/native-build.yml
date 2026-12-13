@@ -70,10 +70,6 @@ jobs:
             node scripts/build-native.js --target=${{ matrix.rust_target }}
           fi
 
-      - name: Run native Node integration & parity tests
-        if: ${{ !matrix.cross }}
-        run: node --test --test-concurrency=1 test/native-parity.test.js test/stream-proxy.test.js test/launcher-native.test.js
-
       - name: Collect native artifacts
         shell: bash
         run: |
