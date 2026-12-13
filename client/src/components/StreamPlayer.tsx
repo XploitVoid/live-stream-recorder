@@ -46,52 +46,6 @@ export function StreamPlayer({ data, checkOptions, onRecordStarted }: Props) {
   )
 
   const s = data.streams!
-  const { videoRef, playerInfo } = useStreamPlayback({
-    streams: s,
-    quality: playerQuality,
-    platform: data.platform,
-    roomId: data.roomId,
-  })
-
-  useEffect(() => {
-    let active = true
-    getSettings()
-      .then((res) => {
-        if (!active) return
-        const cfg = res.settings
-        if (typeof cfg?.ytdlpLiveFromStart === 'boolean') {
-          setLiveFromStart((cur) => (liveFromStartTouchedRef.current ? cur : !!cfg.ytdlpLiveFromStart))
-        }
-        if (typeof cfg?.ytdlpDownloadSubtitles === 'boolean') {
-          setDownloadSubtitles((cur) => (downloadSubtitlesTouchedRef.current ? cur : !!cfg.ytdlpDownloadSubtitles))
-        }
-        setSettingsLoaded(true)
-      })
-      .catch(() => {})
-    return () => { active = false }
-  }, [])
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const mq = window.matchMedia('(min-width: 768px)')
-    const fn = (e: MediaQueryListEvent) => setIsDesktop(e.matches)
-    mq.addEventListener('change', fn)
-    return () => mq.removeEventListener('change', fn)
-  }, [])
-
-  // Sync chat panel height with video column
-  useEffect(() => {
-    const el = videoColRef.current
-    if (!el) return
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setChatHeight(entry.contentRect.height)
-      }
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
   const isAudioOnly = (key: string, urlMap?: Record<string, string>) => {
     if (key === 'ao') return true
     const url = urlMap?.[key] || ''
@@ -148,6 +102,55 @@ export function StreamPlayer({ data, checkOptions, onRecordStarted }: Props) {
   const recordQualityItems: Record<string, string> = { auto: t('qAuto') }
   for (const q of recordQualities) recordQualityItems[q.value] = q.label
 
+  const effectivePlayerQuality = playerQuality in playerQualityItems ? playerQuality : 'auto'
+  const effectiveRecordQuality = recordQuality in recordQualityItems ? recordQuality : 'auto'
+
+  const { videoRef, playerInfo } = useStreamPlayback({
+    streams: s,
+    quality: effectivePlayerQuality,
+    platform: data.platform,
+    roomId: data.roomId,
+  })
+
+  useEffect(() => {
+    let active = true
+    getSettings()
+      .then((res) => {
+        if (!active) return
+        const cfg = res.settings
+        if (typeof cfg?.ytdlpLiveFromStart === 'boolean') {
+          setLiveFromStart((cur) => (liveFromStartTouchedRef.current ? cur : !!cfg.ytdlpLiveFromStart))
+        }
+        if (typeof cfg?.ytdlpDownloadSubtitles === 'boolean') {
+          setDownloadSubtitles((cur) => (downloadSubtitlesTouchedRef.current ? cur : !!cfg.ytdlpDownloadSubtitles))
+        }
+        setSettingsLoaded(true)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 768px)')
+    const fn = (e: MediaQueryListEvent) => setIsDesktop(e.matches)
+    mq.addEventListener('change', fn)
+    return () => mq.removeEventListener('change', fn)
+  }, [])
+
+  // Sync chat panel height with video column
+  useEffect(() => {
+    const el = videoColRef.current
+    if (!el) return
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setChatHeight(entry.contentRect.height)
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   const audioBitrateItems = {
     default: `${t('audioBitrateLabel')}: Auto`,
     copy: t('audioBitrateCopy'),
@@ -161,10 +164,10 @@ export function StreamPlayer({ data, checkOptions, onRecordStarted }: Props) {
     setRecording(true)
     setRecordMsg('')
     try {
-      const q = recordQuality && recordQuality !== 'auto' ? recordQuality : undefined
+      const q = effectiveRecordQuality && effectiveRecordQuality !== 'auto' ? effectiveRecordQuality : undefined
       const abr = recordAudioBitrate !== 'default' ? (recordAudioBitrate === 'copy' ? null : recordAudioBitrate) : undefined
       const result = await apiStartRecord(data.username, q, {
-        audioOnly: recordQuality === 'ao',
+        audioOnly: effectiveRecordQuality === 'ao',
         audioBitrate: abr,
         platform: data.platform,
         liveFromStart: !data.isVod ? ((settingsLoaded || liveFromStartTouched) ? liveFromStart : undefined) : false,
@@ -204,7 +207,7 @@ export function StreamPlayer({ data, checkOptions, onRecordStarted }: Props) {
           <div ref={videoColRef} className={chatSupported ? 'md:col-span-2 flex flex-col' : 'flex flex-col'}>
             <div className="flex items-center justify-between mb-2 gap-2 flex-wrap shrink-0">
               <h2 className="font-semibold text-foreground">{t('previewTitle')}</h2>
-              <Select items={playerQualityItems} value={playerQuality} onValueChange={(v) => v && setPlayerQuality(v)}>
+              <Select items={playerQualityItems} value={effectivePlayerQuality} onValueChange={(v) => v && setPlayerQuality(v)}>
                 <SelectTrigger className="w-[200px] h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>
@@ -255,7 +258,7 @@ export function StreamPlayer({ data, checkOptions, onRecordStarted }: Props) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground">{t('recQualityLabel')}</span>
-            <Select items={recordQualityItems} value={recordQuality} onValueChange={(v) => v !== null && setRecordQuality(v)}>
+            <Select items={recordQualityItems} value={effectiveRecordQuality} onValueChange={(v) => v !== null && setRecordQuality(v)}>
               <SelectTrigger className="w-[200px] h-8 text-xs">
                 <SelectValue placeholder={t('qAuto')} />
               </SelectTrigger>

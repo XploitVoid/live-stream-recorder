@@ -178,7 +178,7 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
   }, [pickedUrl, pickedAudioUrl, entry])
 
   const streamKey = pick
-    ? `${platform}:${entry.username}:${pickedKind}:${pickedQ}:${platform === 'twitch' ? 'live' : pickedUrl}`
+    ? `${platform}:${entry.username}:${pickedKind}:${pickedQ}:${platform === 'twitch' ? 'live' : `${pickedUrl}|${pickedAudioUrl}`}`
     : ''
 
   useEffect(() => {
@@ -223,18 +223,21 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
 
     // Load player libs lazily so the Grid page no longer pays the full
     // hls.js + flv.js download cost on initial render of the empty grid.
-    loadPlayers().then(() => {
+    loadPlayers().then(({ hls, flv }) => {
       if (cancelled) return
+      if (!hls && !flv) {
+        console.error('player libs failed to load')
+      }
       attachPlayer()
-    }).catch((e) => {
-      console.error('player libs failed to load:', e)
     })
 
     function attachPlayer() {
       if (!video) return
       const flvLib = window.flvjs
       const hlsLib = window.Hls
+      const canPlayNativeHls = Boolean(video.canPlayType('application/vnd.apple.mpegurl'))
       let activeUrl = latestUrlRef.current
+      let activeAudioUrl = latestAudioUrlRef.current
       let activeKind = pickedKind
 
       // If FLV was chosen but flv.js CDN failed to load, try HLS fallback
@@ -242,67 +245,103 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
         const hlsFallback = pickStream(latestEntryRef.current, quality, true)
         if (hlsFallback?.kind === 'hls') {
           activeUrl = hlsFallback.url
+          activeAudioUrl = hlsFallback.audioUrl ?? ''
           activeKind = 'hls'
+        }
+      }
+      // If HLS was chosen but hls.js failed and native HLS isn't supported, try FLV fallback
+      if (activeKind === 'hls' && (!hlsLib || !hlsLib.isSupported()) && !canPlayNativeHls) {
+        const flvFallback = pickStream(latestEntryRef.current, quality, false)
+        if (flvFallback && (flvFallback.kind === 'flv' || flvFallback.kind === 'dash' || flvFallback.kind === 'transcode')) {
+          activeUrl = flvFallback.url
+          activeAudioUrl = flvFallback.audioUrl ?? ''
+          activeKind = flvFallback.kind
         }
       }
       if (!activeUrl) return
 
-      const getFreshUrl = (kind: string) => {
+      const getFreshPick = (kind: string) => {
         if (kind === 'hls' && pickedKind !== 'hls') {
-          return pickStream(latestEntryRef.current, quality, true)?.url || activeUrl
+          return pickStream(latestEntryRef.current, quality, true)
         }
-        return latestUrlRef.current || activeUrl
+        if (kind !== 'hls' && pickedKind === 'hls') {
+          return pickStream(latestEntryRef.current, quality, false)
+        }
+        return null
       }
+      const getFreshUrl = (kind: string) => getFreshPick(kind)?.url || latestUrlRef.current || activeUrl
+      const getFreshAudioUrl = (kind: string) => getFreshPick(kind)?.audioUrl ?? (latestAudioUrlRef.current || activeAudioUrl)
 
       if (flvLib && flvLib.isSupported() && (activeKind === 'flv' || activeKind === 'dash' || activeKind === 'transcode')) {
-        const transcodeAudio = latestAudioUrlRef.current
-        const entryRoomId = latestEntryRef.current.roomId
-        const ytParams = platform === 'youtube'
-          ? (entryRoomId && /^[A-Za-z0-9_-]{11}$/.test(entryRoomId) ? '&ytVideoId=' + encodeURIComponent(entryRoomId) : '') +
-            (pickedQ ? '&ytQuality=' + encodeURIComponent(pickedQ) : '')
-          : ''
-        const transcodeUrl = '/api/transcode?url=' + encodeURIComponent(activeUrl) +
-          (transcodeAudio ? '&audioUrl=' + encodeURIComponent(transcodeAudio) : '') +
-          ytParams
-        const mediaSource = (activeKind === 'dash' || activeKind === 'transcode')
-          ? {
-              type: 'flv',
-              url: transcodeUrl,
-              isLive: true,
-              cors: true,
-              hasAudio: true,
-              hasVideo: true,
+        const mountFlvPlayer = (targetUrl: string, targetAudioUrl: string, kind: string) => {
+          if (cancelled || !video) return
+          const entryRoomId = latestEntryRef.current.roomId
+          const ytParams = platform === 'youtube'
+            ? (entryRoomId && /^[A-Za-z0-9_-]{11}$/.test(entryRoomId) ? '&ytVideoId=' + encodeURIComponent(entryRoomId) : '') +
+              (pickedQ ? '&ytQuality=' + encodeURIComponent(pickedQ) : '')
+            : ''
+          const transcodeUrl = '/api/transcode?url=' + encodeURIComponent(targetUrl) +
+            (targetAudioUrl ? '&audioUrl=' + encodeURIComponent(targetAudioUrl) : '') +
+            ytParams
+          const mediaSource = (kind === 'dash' || kind === 'transcode')
+            ? {
+                type: 'flv',
+                url: transcodeUrl,
+                isLive: true,
+                cors: true,
+                hasAudio: true,
+                hasVideo: true,
+              }
+            : {
+                type: 'flv',
+                url: '/api/proxy?url=' + encodeURIComponent(targetUrl),
+                isLive: true,
+                cors: true,
+              }
+          const p = flvLib.createPlayer(mediaSource, GRID_FLV_CONFIG)
+          const destroyFlv = () => {
+            try { p.destroy() } catch { /* ignore */ }
+            const idx = players.indexOf(p)
+            if (idx !== -1) players.splice(idx, 1)
+          }
+          p.on(flvLib.Events.ERROR, (...args: unknown[]) => {
+            const errInfo = args[2] as { code?: number } | undefined
+            if (errInfo?.code === 503) {
+              destroyFlv()
+              return
             }
-          : {
-              type: 'flv',
-              url: '/api/proxy?url=' + encodeURIComponent(activeUrl),
-              isLive: true,
-              cors: true,
-            }
-        const p = flvLib.createPlayer(mediaSource, GRID_FLV_CONFIG)
-        p.attachMediaElement(video); p.load(); p.play().catch(() => {})
-        p.on(flvLib.Events.ERROR, () => {
-          scheduleRetry(
-            () => {
-              try { p.unload(); p.load(); p.play().catch(() => {}) } catch { /* give up */ }
-            },
-            () => {
-              try { p.destroy() } catch { /* ignore */ }
-              const idx = players.indexOf(p)
-              if (idx !== -1) players.splice(idx, 1)
-            },
-          )
-        })
-        players.push(p)
+            scheduleRetry(
+              () => {
+                destroyFlv()
+                const nextUrl = getFreshUrl(kind)
+                if (!nextUrl) return
+                mountFlvPlayer(nextUrl, getFreshAudioUrl(kind), kind)
+              },
+              destroyFlv,
+            )
+          })
+          players.push(p)
+          p.attachMediaElement(video)
+          p.load()
+          p.play().catch(() => {})
+        }
+        mountFlvPlayer(activeUrl, activeAudioUrl, activeKind)
       } else if (hlsLib && hlsLib.isSupported() && activeKind === 'hls') {
         const p = new hlsLib({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30 })
-        p.loadSource('/api/proxy?url=' + encodeURIComponent(activeUrl))
-        p.attachMedia(video)
+        const destroyHls = () => {
+          try { p.destroy() } catch { /* ignore */ }
+          const idx = players.indexOf(p)
+          if (idx !== -1) players.splice(idx, 1)
+        }
         p.on(hlsLib.Events.MANIFEST_PARSED, () => {
           if (!cancelled) video.play().catch(() => {})
         })
         p.on(hlsLib.Events.ERROR, (...args: unknown[]) => {
-          const data = args[1] as { fatal?: boolean; type?: string } | undefined
+          const data = args[1] as { fatal?: boolean; type?: string; response?: { code?: number } } | undefined
+          if (data?.response?.code === 503) {
+            destroyHls()
+            return
+          }
           if (!data?.fatal) return
           scheduleRetry(
             () => {
@@ -319,15 +358,13 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
                 }
               } catch { /* give up */ }
             },
-            () => {
-              try { p.destroy() } catch { /* ignore */ }
-              const idx = players.indexOf(p)
-              if (idx !== -1) players.splice(idx, 1)
-            },
+            destroyHls,
           )
         })
         players.push(p)
-      } else if (activeKind === 'hls' && Boolean(video.canPlayType('application/vnd.apple.mpegurl'))) {
+        p.loadSource('/api/proxy?url=' + encodeURIComponent(activeUrl))
+        p.attachMedia(video)
+      } else if (activeKind === 'hls' && canPlayNativeHls) {
         video.src = '/api/proxy?url=' + encodeURIComponent(activeUrl)
         video.addEventListener('loadedmetadata', onNativeMeta)
         video.play().catch(() => {})
@@ -441,7 +478,7 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-semibold text-sm text-foreground truncate">{formatDisplayHandle(entry.platform, entry.username)}</span>
             {normalizePlatform(entry.platform) !== 'tiktok' && (
-              <PlatformBadge platform={normalizePlatform(entry.platform)} />
+              <PlatformBadge platform={normalizePlatform(entry.platform)} target={entry.username} />
             )}
           </div>
           <div className="text-[11px] text-muted-foreground truncate">{entry.title || t('noTitle')}</div>

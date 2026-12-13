@@ -140,7 +140,7 @@ export function LeaderboardPanel({ recording, hasEvents }: Props) {
                 <span
                   key={g.name}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-500/10 text-amber-200 border border-amber-500/20"
-                  title={`${g.diamonds.toLocaleString()} diamonds`}
+                  title={`${g.diamonds.toLocaleString()} ${t('lbDiamonds')}`}
                 >
                   {g.name} ×{g.count}
                 </span>

@@ -86,7 +86,7 @@ const GRID_COLS: Record<number, string> = {
 
         <div className="flex h-6 items-center gap-1.5 bg-secondary rounded-[min(var(--radius-md),10px)] px-2 py-0 border border-border">
           <span className="text-muted-foreground uppercase tracking-wider font-medium">{t('colsLabel')}</span>
-          <Select items={{ '1': '1', '2': '2', '3': '3', '4': '4', '5': '5' }} value={String(cols)} onValueChange={(v) => setCols(Number(v))}>
+          <Select items={{ '1': '1', '2': '2', '3': '3', '4': '4', '5': '5' }} value={String(cols)} onValueChange={(v) => { if (v) setCols(Number(v)) }}>
             <SelectTrigger size="sm" className="w-[42px] !h-5 text-xs border-0 bg-transparent dark:bg-transparent hover:bg-background/50 dark:hover:bg-background/50 rounded-md shadow-none px-1.5">
               <SelectValue />
             </SelectTrigger>

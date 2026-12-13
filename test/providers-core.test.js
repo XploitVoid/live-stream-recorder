@@ -354,6 +354,158 @@ test('YouTube Live provider (URL parser, InnerTube/HTML HLS, Live Chat/Super Cha
   assert.equal(parsedActions[3].event.type, 'subscribe');
   assert.equal(parsedActions[3].event.label, 'Welcome to Membership!');
 
+  // 4b. YouTube emoji runs: custom/built-in emotes preserve imageUrl+code, standard Unicode emojis render as glyphs, unsafe URLs ignored
+  const customEmojiParsed = youtube.parseYouTubeChatAction({
+    addChatItemAction: {
+      item: {
+        liveChatTextMessageRenderer: {
+          id: 'msg-emoji-1',
+          timestampUsec: '1700000004000000',
+          authorName: { simpleText: 'ViewerEmoji' },
+          authorExternalChannelId: 'UCemoji',
+          message: {
+            runs: [
+              { text: '707' },
+              {
+                emoji: {
+                  emojiId: 'hand-pink-waving',
+                  shortcuts: [':hand-pink-waving:'],
+                  isCustomEmoji: true,
+                  image: {
+                    thumbnails: [
+                      { url: '//yt3.ggpht.com/small=w24-h24-c-k-nd' },
+                      { url: '//yt3.ggpht.com/large=w48-h48-c-k-nd' },
+                    ],
+                    accessibility: { accessibilityData: { label: 'hand-pink-waving' } },
+                  },
+                },
+              },
+              {
+                emoji: {
+                  emojiId: 'hand-pink-waving',
+                  shortcuts: [':hand-pink-waving:'],
+                  isCustomEmoji: true,
+                  image: {
+                    thumbnails: [{ url: '//yt3.ggpht.com/large=w48-h48-c-k-nd' }],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(customEmojiParsed.event.comment, '707:hand-pink-waving::hand-pink-waving:');
+  assert.equal(customEmojiParsed.event.emotes.length, 1);
+  assert.deepEqual(customEmojiParsed.event.emotes[0], {
+    emoteId: 'hand-pink-waving',
+    code: ':hand-pink-waving:',
+    imageUrl: 'https://yt3.ggpht.com/large=w48-h48-c-k-nd',
+    label: 'hand-pink-waving',
+  });
+
+  const unicodeEmojiParsed = youtube.parseYouTubeChatAction({
+    addChatItemAction: {
+      item: {
+        liveChatTextMessageRenderer: {
+          id: 'msg-emoji-2',
+          timestampUsec: '1700000005000000',
+          authorName: { simpleText: 'ViewerUnicode' },
+          message: {
+            runs: [
+              { text: 'lol ' },
+              { emoji: { emojiId: '😂', shortcuts: [':face_with_tears_of_joy:'] } },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(unicodeEmojiParsed.event.comment, 'lol 😂');
+  assert.equal(unicodeEmojiParsed.event.emotes, undefined);
+
+  const unsafeThumbParsed = youtube.parseYouTubeChatAction({
+    addChatItemAction: {
+      item: {
+        liveChatTextMessageRenderer: {
+          id: 'msg-emoji-3',
+          timestampUsec: '1700000006000000',
+          authorName: { simpleText: 'ViewerUnsafe' },
+          message: {
+            runs: [
+              {
+                emoji: {
+                  emojiId: 'bad',
+                  shortcuts: [':bad:'],
+                  isCustomEmoji: true,
+                  image: {
+                    thumbnails: [
+                      { url: 'http://insecure.example/a.png' },
+                      { url: 'javascript:alert(1)' },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(unsafeThumbParsed.event.comment, ':bad:');
+  assert.equal(unsafeThumbParsed.event.emotes, undefined);
+
+  const superChatEmoteParsed = youtube.parseYouTubeChatAction({
+    addChatItemAction: {
+      item: {
+        liveChatPaidMessageRenderer: {
+          id: 'sc-emoji-1',
+          timestampUsec: '1700000007000000',
+          authorName: { simpleText: 'DonorEmoji' },
+          purchaseAmountText: { simpleText: '$5.00' },
+          message: {
+            runs: [
+              { text: 'GG ' },
+              {
+                emoji: {
+                  emojiId: 'UCabc/em1',
+                  shortcuts: [':gg_emote:'],
+                  isCustomEmoji: true,
+                  image: { thumbnails: [{ url: 'https://yt3.ggpht.com/gg=w48-h48-c-k-nd' }] },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(superChatEmoteParsed.event.comment, 'GG :gg_emote:');
+  assert.equal(superChatEmoteParsed.event.emotes.length, 1);
+  assert.equal(superChatEmoteParsed.event.emotes[0].imageUrl, 'https://yt3.ggpht.com/gg=w48-h48-c-k-nd');
+
+  const superStickerThumbParsed = youtube.parseYouTubeChatAction({
+    addChatItemAction: {
+      item: {
+        liveChatPaidStickerRenderer: {
+          id: 'st-emoji-1',
+          timestampUsec: '1700000008000000',
+          authorName: { simpleText: 'StickerThumb' },
+          purchaseAmountText: { simpleText: '฿100.00' },
+          sticker: {
+            thumbnails: [
+              { url: '//lh3.googleusercontent.com/sticker-sm.png' },
+              { url: '//lh3.googleusercontent.com/sticker-lg.png' },
+            ],
+            accessibility: { accessibilityData: { label: 'GG sticker' } },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(superStickerThumbParsed.event.giftImageUrl, 'https://lh3.googleusercontent.com/sticker-lg.png');
+
   const emitted = [];
   const chatBus = new EventEmitter();
   chatBus.on('event', (ev) => emitted.push(ev));
@@ -402,6 +554,10 @@ test('YouTube Live provider (URL parser, InnerTube/HTML HLS, Live Chat/Super Cha
   const dt = new Date(2026, 10, 24, 15, 30, 45);
   assert.equal(utils.renderRecordingFilename('{username}_{date}_{time}', { platform: 'youtube', username: 'lofigirl', dateObj: dt }), 'youtube_lofigirl_20261124_153045');
   assert.equal(providers.derivePlatformFromFilename('youtube_lofigirl_20261124_153045.mp4'), 'youtube');
+  assert.equal(
+    providers.derivePlatformFromFilename('alice/twitch_alice_20260102_130000.mp4', null, 'alice'),
+    'twitch',
+  );
   assert.equal(providers.stripPlatformPrefix('youtube_lofigirl'), 'lofigirl');
   const ytArgs = ffmpeg.buildRecordArgs({ url: 'https://manifest.googlevideo.com/a.m3u8', kind: 'hls', quality: 'uhd_60', referer: 'https://www.youtube.com/' }, 'out.mp4');
   assert.equal(ytArgs.includes('h264_mp4toannexb'), false);

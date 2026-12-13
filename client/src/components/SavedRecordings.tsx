@@ -43,30 +43,36 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
   const [chatSearching, setChatSearching] = useState(false)
   const [chatSearchTooShort, setChatSearchTooShort] = useState(false)
   const chatReqIdRef = useRef(0)
+  const reqSeqRef = useRef(0)
+  const diskSeqRef = useRef(0)
   const mountedRef = useRef(true)
 
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+    }
   }, [])
 
   const refreshDisk = useCallback(() => {
+    const seq = ++diskSeqRef.current
     void getSettings()
       .then((res) => {
-        if (mountedRef.current) setDisk(res.disk)
+        if (mountedRef.current && seq === diskSeqRef.current) setDisk(res.disk)
       })
       .catch(() => { /* ignore */ })
   }, [])
 
   const refresh = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     refreshDisk()
     try {
       const data = await getRecordings()
-      setFiles(data)
+      if (mountedRef.current && seq === reqSeqRef.current) setFiles(data)
     } catch (e) {
-      console.error('refreshFiles:', e)
+      if (mountedRef.current && seq === reqSeqRef.current) console.error('refreshFiles:', e)
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
   }, [refreshDisk])
 
@@ -74,13 +80,25 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
 
   useEffect(() => {
     let active = true
-    refreshDisk()
+    const recSeq = ++reqSeqRef.current
+    const dSeq = ++diskSeqRef.current
+    getSettings()
+      .then((res) => {
+        if (active && mountedRef.current && dSeq === diskSeqRef.current) setDisk(res.disk)
+      })
+      .catch(() => { /* ignore */ })
     getRecordings()
-      .then((data) => { if (active) setFiles(data) })
-      .catch((e) => console.error('refreshFiles:', e))
-      .finally(() => { if (active) setLoading(false) })
+      .then((data) => {
+        if (active && mountedRef.current && recSeq === reqSeqRef.current) setFiles(data)
+      })
+      .catch((e) => {
+        if (active && mountedRef.current && recSeq === reqSeqRef.current) console.error('refreshFiles:', e)
+      })
+      .finally(() => {
+        if (active && mountedRef.current && recSeq === reqSeqRef.current) setLoading(false)
+      })
     return () => { active = false }
-  }, [refreshDisk])
+  }, [])
 
   const sseHandlers = useMemo(() => ({
     recordings: () => { void refresh() },

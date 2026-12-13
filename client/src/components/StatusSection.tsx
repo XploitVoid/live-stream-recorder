@@ -61,7 +61,7 @@ export function StatusSection({ data }: Props) {
                 </Badge>
               )}
 
-              <PlatformBadge platform={data.platform || 'tiktok'} />
+              <PlatformBadge platform={data.platform || 'tiktok'} target={data.username} />
 
               {(data.stealth !== undefined || data.authenticated !== undefined) && (
                 data.stealth ? (

@@ -19,12 +19,16 @@ const {
   assertNoSecretsInDir,
   pruneFfprobeStatic,
   generateChecksumsAndSource,
+  PORTABLE_MAGIC_V2,
   createUnixTarGz,
+  createTarZstdFromDir,
   findCscPath,
+  findRustPortableStub,
   compilePortableStub,
   packPortableExe,
   TARGETS,
   stageAndVerifyYtDlpBinary,
+  stageOptionalNativeBinaries,
 } = require('../scripts/package-release');
 const {
   extractChangelogSection,
@@ -603,5 +607,196 @@ test('ytdlp-runtime resolves bundled APP_ROOT/bin when TLR_DATA_DIR/bin is empty
       assert.equal(parsed.status.isProjectLocal, true);
       assert.ok(parsed.status.version);
     });
+  }
+});
+
+test('repository layout organizes CLI scripts under cli/ and Windows helpers under scripts/win/', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.check, 'node cli/check.js');
+  assert.equal(pkg.scripts.stream, 'node cli/get-stream.js');
+  assert.equal(pkg.scripts.record, 'node cli/record.js');
+
+  for (const cliFile of ['check.js', 'get-stream.js', 'record.js']) {
+    assert.equal(fs.existsSync(path.join(APP_ROOT, 'cli', cliFile)), true, `Missing cli/${cliFile}`);
+  }
+
+  const pkgRelSrc = fs.readFileSync(path.join(APP_ROOT, 'scripts', 'package-release.js'), 'utf8');
+  assert.match(pkgRelSrc, /dirsToCopy\s*=\s*\[\s*'cli'/);
+  const filesToCopyMatch = /const filesToCopy = \[([\s\S]*?)\];/.exec(pkgRelSrc);
+  assert.ok(filesToCopyMatch, 'Expected filesToCopy array in scripts/package-release.js');
+  assert.doesNotMatch(filesToCopyMatch[1], /'(check|get-stream|record)\.js'/);
+
+  for (const batFile of ['start.bat', 'dev.bat', 'build.bat', 'build-and-start.bat']) {
+    const batPath = path.join(APP_ROOT, 'scripts', 'win', batFile);
+    assert.equal(fs.existsSync(batPath), true, `Missing scripts/win/${batFile}`);
+    const content = fs.readFileSync(batPath, 'utf8');
+    assert.ok(content.includes('%~dp0..\\..'), `${batFile} must resolve ROOT_DIR via %~dp0..\\..`);
+  }
+});
+
+test('Phase 4: package-release stages optional target-specific native binaries and Unix exec bits cleanly', () => {
+  assert.equal(isUnixExecutablePath('app/native/tlr-stream-proxy/tlr-stream-proxy'), true);
+  assert.equal(isUnixExecutablePath('app/native/tlr-launcher/tlr-launcher'), true);
+
+  const parsed = parseArgs(['--native-dir', 'native-dist', '--skip-native']);
+  assert.equal(parsed.nativeDir, path.resolve(APP_ROOT, 'native-dist'));
+  assert.equal(parsed.skipNative, true);
+
+  withTempDir((tmp) => {
+    const nativeDist = path.join(tmp, 'native-dist');
+    const linuxDir = path.join(nativeDist, 'linux-x64');
+    fs.mkdirSync(linuxDir, { recursive: true });
+    fs.writeFileSync(path.join(linuxDir, 'tlr-core.linux-x64-gnu.node'), 'node-addon-stub');
+    fs.writeFileSync(path.join(linuxDir, 'tlr-stream-proxy'), 'proxy-bin-stub');
+    fs.writeFileSync(path.join(linuxDir, 'tlr-launcher'), 'launcher-bin-stub');
+
+    const linuxApp = path.join(tmp, 'staging-linux', 'app');
+    fs.mkdirSync(linuxApp, { recursive: true });
+    const res = stageOptionalNativeBinaries(linuxApp, TARGETS['linux-x64'], { nativeDir: nativeDist });
+    assert.deepStrictEqual(res.missing, []);
+    assert.equal(res.staged.length, 3);
+    assert.equal(fs.existsSync(path.join(linuxApp, 'native', 'tlr-core', 'tlr-core.linux-x64-gnu.node')), true);
+    assert.equal(fs.existsSync(path.join(linuxApp, 'native', 'tlr-stream-proxy', 'tlr-stream-proxy')), true);
+    assert.equal(fs.existsSync(path.join(linuxApp, 'native', 'tlr-launcher', 'tlr-launcher')), true);
+
+    // Must not throw or copy host Windows binaries when staging a cross-target without nativeDir
+    const macApp = path.join(tmp, 'staging-mac', 'app');
+    const emptyRepo = path.join(tmp, 'empty-repo');
+    fs.mkdirSync(macApp, { recursive: true });
+    fs.mkdirSync(path.join(emptyRepo, 'native', 'tlr-stream-proxy'), { recursive: true });
+    fs.writeFileSync(path.join(emptyRepo, 'native', 'tlr-stream-proxy', 'tlr-stream-proxy'), 'wrong-os-bin');
+    const crossRes = stageOptionalNativeBinaries(macApp, TARGETS['macos-arm64'], { rootDir: emptyRepo });
+    assert.equal(crossRes.staged.length, 0);
+    assert.equal(crossRes.missing.length, 3);
+  });
+});
+
+test('Phase 5: package-release --stub CLI validation and Rust stub discovery', () => {
+  assert.equal(parseArgs([]).stub, 'auto');
+  assert.equal(parseArgs(['--stub', 'rust']).stub, 'rust');
+  assert.equal(parseArgs(['--stub', 'cs']).stub, 'cs');
+  assert.throws(() => parseArgs(['--stub', 'invalid']), /Invalid --stub/i);
+
+  withTempDir((tmp) => {
+    const winDir = path.join(tmp, 'windows-x64');
+    fs.mkdirSync(winDir, { recursive: true });
+    const stubFile = path.join(winDir, 'tlr-launcher.exe');
+    fs.writeFileSync(stubFile, 'stub');
+    assert.equal(findRustPortableStub({ nativeDir: tmp }), stubFile);
+    assert.equal(findRustPortableStub({ nativeDir: path.join(tmp, 'missing') }), null);
+  });
+});
+
+test('Phase 5: Windows portable single-file .exe (Rust stub + zstd TLRPACK2 & zip TLRPACK1) extracts once, caches, passes TLR_DATA_DIR, and rejects corruption', async (t) => {
+  const rustStub = process.platform === 'win32' ? findRustPortableStub() : null;
+  if (!rustStub) {
+    t.skip('Windows Rust tlr-launcher.exe stub not available on this host');
+    return;
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlr-rust-portable-e2e-'));
+  try {
+    const bundleDir = path.join(dir, 'bundle');
+    const runtimeDir = path.join(bundleDir, 'runtime');
+    const appDir = path.join(bundleDir, 'app');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, 'node.exe'), 'node-placeholder', 'utf8');
+    fs.writeFileSync(
+      path.join(appDir, 'launcher.js'),
+      [
+        "console.log('TLR_DATA_DIR=' + (process.env.TLR_DATA_DIR || ''));",
+        "console.log('TLR_PORTABLE_EXE=' + (process.env.TLR_PORTABLE_EXE || ''));",
+        "console.log('CWD=' + process.cwd());",
+        "console.log('ARGS=' + process.argv.slice(1).join('|'));",
+      ].join('\n'),
+      'utf8',
+    );
+
+    // 1. Test TLRPACK2 (tar + zstd)
+    const payloadZst = path.join(dir, 'payload.tar.zst');
+    await createTarZstdFromDir(bundleDir, payloadZst, { level: 3 });
+
+    const portableRunDir = path.join(dir, 'portable-zst');
+    fs.mkdirSync(portableRunDir, { recursive: true });
+    const portableZstExe = path.join(portableRunDir, 'tlr-zst-portable.exe');
+    const packedZst = await packPortableExe({
+      stubExePath: rustStub,
+      payloadPath: payloadZst,
+      format: 'tar.zst',
+      outExePath: portableZstExe,
+    });
+    assert.equal(packedZst.magic, PORTABLE_MAGIC_V2);
+    assert.ok(packedZst.payloadOffset > 0 && packedZst.payloadLength > 0);
+
+    const cacheBase = path.join(dir, 'cache-zst');
+    const runEnv = {
+      ...process.env,
+      TLR_CACHE_DIR: cacheBase,
+      TLR_NODE_BIN: process.execPath,
+      TLR_NO_PAUSE: '1',
+    };
+    delete runEnv.TLR_DATA_DIR;
+
+    const expectedDataDir = path.join(portableRunDir, 'TikTokLiveRecorder-Data');
+    const firstRun = spawnSync(portableZstExe, ['--flag', 'hello world'], { env: runEnv, encoding: 'utf8' });
+    assert.equal(firstRun.status, 0, firstRun.stdout + firstRun.stderr);
+    assert.match(firstRun.stdout, /First-time setup/);
+    assert.ok(firstRun.stdout.includes(`TLR_DATA_DIR=${expectedDataDir}`), firstRun.stdout);
+    assert.ok(firstRun.stdout.includes(`TLR_PORTABLE_EXE=${portableZstExe}`), firstRun.stdout);
+    assert.equal(fs.existsSync(expectedDataDir), true);
+    assert.ok(firstRun.stdout.includes(`CWD=${path.join(cacheBase, `r-${packedZst.payloadSha256.slice(0, 16)}`, 'app')}`), firstRun.stdout);
+    assert.ok(firstRun.stdout.includes('launcher.js|--flag|hello world'), firstRun.stdout);
+
+    const readyMarker = path.join(cacheBase, `r-${packedZst.payloadSha256.slice(0, 16)}`, '.ready');
+    assert.equal(fs.existsSync(readyMarker), true);
+    assert.equal(fs.readFileSync(readyMarker, 'utf8').trim(), packedZst.payloadSha256);
+
+    const secondRun = spawnSync(portableZstExe, ['--second'], { env: runEnv, encoding: 'utf8' });
+    assert.equal(secondRun.status, 0, secondRun.stdout + secondRun.stderr);
+    assert.doesNotMatch(secondRun.stdout, /First-time setup/);
+    assert.ok(secondRun.stdout.includes('launcher.js|--second'), secondRun.stdout);
+
+    // Corrupt 1 byte in zstd payload -> SHA-256 check must reject
+    const corruptExe = path.join(dir, 'corrupt-zst.exe');
+    fs.copyFileSync(portableZstExe, corruptExe);
+    const fd = fs.openSync(corruptExe, 'r+');
+    try {
+      const byteBuf = Buffer.alloc(1);
+      const flipPos = packedZst.payloadOffset + Math.min(16, Math.floor(packedZst.payloadLength / 2));
+      fs.readSync(fd, byteBuf, 0, 1, flipPos);
+      byteBuf[0] ^= 0xff;
+      fs.writeSync(fd, byteBuf, 0, 1, flipPos);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const corruptRun = spawnSync(corruptExe, [], {
+      env: { ...runEnv, TLR_CACHE_DIR: path.join(dir, 'cache-corrupt') },
+      encoding: 'utf8',
+    });
+    assert.notEqual(corruptRun.status, 0);
+    assert.match(corruptRun.stderr, /integrity/i);
+
+    // 2. Test TLRPACK1 (ZIP) compatibility with Rust stub
+    const payloadZip = path.join(dir, 'payload.zip');
+    const zipRes = spawnSync('tar.exe', ['-a', '-cf', payloadZip, '-C', bundleDir, 'app', 'runtime'], { encoding: 'utf8' });
+    assert.equal(zipRes.status, 0, zipRes.stderr);
+
+    const portableZipExe = path.join(portableRunDir, 'tlr-zip-portable.exe');
+    const packedZip = await packPortableExe({
+      stubExePath: rustStub,
+      payloadPath: payloadZip,
+      format: 'zip',
+      outExePath: portableZipExe,
+    });
+    assert.equal(packedZip.magic, 'TLRPACK1');
+    const zipRun = spawnSync(portableZipExe, ['--zip-ok'], {
+      env: { ...runEnv, TLR_CACHE_DIR: path.join(dir, 'cache-zip') },
+      encoding: 'utf8',
+    });
+    assert.equal(zipRun.status, 0, zipRun.stdout + zipRun.stderr);
+    assert.ok(zipRun.stdout.includes('launcher.js|--zip-ok'), zipRun.stdout);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

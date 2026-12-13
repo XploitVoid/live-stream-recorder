@@ -1,60 +1,139 @@
 # ── Dependencies ──
 node_modules/
 
-# ── Secrets / credentials ──
+# ── Secrets / credentials / cookies / certs ──
 .env
 .env.*
 !.env.example
 accounts.json
-accounts.json.tmp
+accounts.json.*
 .accounts.key
-.accounts.key.tmp
+.accounts.key.*
+secrets.json
+credentials.json
+.secrets
+cookies.txt
+*cookies*.txt
+*.cookies
+*.cookie
 *.key
 *.pem
 *.p12
 *.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+*.local
 
-# ── User data ──
+# ── User data & runtime state ──
 watchlist.json
-watchlist.json.tmp
+watchlist.json.*
 settings.json
-settings.json.tmp
+settings.json.*
 recorder.db
 recorder.db-wal
 recorder.db-shm
+recorder.db-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
 /recordings/
+/data/
+TikTokLiveRecorder-Data/
+.launcher-starting.lock
+.extract-*.lock
+.extract-*
 
-# ── Build output ──
+# ── Recorded media & sidecars (keep *.ts for TypeScript) ──
+*.mp4
+*.mkv
+*.flv
+*.webm
+*.m4a
+*.mp3
+*.wav
+*.events.jsonl
+
+# ── Build output, coverage & release archives ──
 .cache/
 client/dist/
+client/dist-ssr/
 release-dist/
+native-out/
+native-dist/
+coverage/
+.nyc_output/
+*.lcov
+*.tsbuildinfo
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+*.zip
+*.tar.gz
+*.tgz
+*.7z
 
-# ── Editor / IDE ──
+# ── Local helper binaries & yt-dlp plugins ──
+/bin/
+yt-dlp-plugins/*
+!yt-dlp-plugins/README.md
+
+# ── Native Rust builds ──
+native/*/target/
+native/*/*.node
+native/*/*.dll
+native/*/*.dylib
+native/*/*.so
+native/*/*.pdb
+native/*/*.lib
+native/*/*.exp
+native/*/*.d
+native/tlr-stream-proxy/tlr-stream-proxy
+native/tlr-stream-proxy/tlr-stream-proxy.exe
+native/tlr-launcher/tlr-launcher
+native/tlr-launcher/tlr-launcher.exe
+**/*.rs.bk
+
+# ── AI agents & skills (installed per-user) ──
+.agents/
+skills-lock.json
+.claude/
+.cursor/
+.windsurf/
+.gemini/
+.codex/
+.antigravity/
+
+# ── Editor / IDE / OS ──
 .vscode/
 .idea/
+*.code-workspace
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 .DS_Store
+._*
 Thumbs.db
-
-# ── Agent skills (installed per-user) ──
-.agents/
-skills-lock.json
+ehthumbs.db
+desktop.ini
 
 # ── Logs & temp ──
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 *.tmp
-
-# ── Local helper binaries & yt-dlp plugins ──
-bin/yt-dlp
-bin/yt-dlp.exe
-bin/streamlink
-bin/streamlink.exe
-yt-dlp-plugins/*
-!yt-dlp-plugins/README.md
-
-# ── OS ──
-desktop.ini
+*.bak
+*.orig
+*.pid

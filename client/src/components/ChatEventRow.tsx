@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   Gift,
   Heart,
@@ -42,6 +42,85 @@ interface Props {
   deleted?: boolean
 }
 
+function InlineEmoteImg({ url, code, label }: { url: string; code: string; label?: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) return <span>{code}</span>
+  return (
+    <img
+      src={url}
+      alt={label || code}
+      title={label || code}
+      className="inline-block w-5 h-5 mx-0.5 align-text-bottom object-contain"
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
+type CommentSegment =
+  | { kind: 'text'; value: string }
+  | { kind: 'emote'; code: string; url: string; label?: string }
+
+function CommentWithEmotes({
+  text,
+  emotes,
+  keywords,
+  className,
+}: {
+  text: string
+  emotes?: ChatEvent['emotes']
+  keywords: string[]
+  className?: string
+}) {
+  const codeMap = useMemo(() => {
+    const map = new Map<string, { url: string; code: string; label?: string }>()
+    if (!Array.isArray(emotes)) return map
+    for (const em of emotes) {
+      if (!em?.code) continue
+      const safeUrl = safeImageUrl(em.imageUrl)
+      if (!safeUrl || map.has(em.code)) continue
+      map.set(em.code, { url: safeUrl, code: em.code, label: em.label })
+    }
+    return map
+  }, [emotes])
+
+  const segments = useMemo<CommentSegment[] | null>(() => {
+    if (codeMap.size === 0 || !text) return null
+    const codes = Array.from(codeMap.keys()).sort((a, b) => b.length - a.length)
+    const escaped = codes.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const re = new RegExp(`(${escaped.join('|')})`, 'g')
+    const out: CommentSegment[] = []
+    let last = 0
+    for (const m of text.matchAll(re)) {
+      const idx = m.index ?? 0
+      if (idx > last) out.push({ kind: 'text', value: text.slice(last, idx) })
+      const entry = codeMap.get(m[0])
+      if (entry) out.push({ kind: 'emote', ...entry })
+      else out.push({ kind: 'text', value: m[0] })
+      last = idx + m[0].length
+    }
+    if (last < text.length) out.push({ kind: 'text', value: text.slice(last) })
+    return out
+  }, [text, codeMap])
+
+  if (!segments) {
+    return <HighlightText text={text} keywords={keywords} className={className} />
+  }
+
+  return (
+    <span className={className}>
+      {segments.map((seg, i) =>
+        seg.kind === 'emote' ? (
+          <InlineEmoteImg key={`${i}-${seg.url}`} url={seg.url} code={seg.code} label={seg.label} />
+        ) : (
+          <HighlightText key={i} text={seg.value} keywords={keywords} />
+        ),
+      )}
+    </span>
+  )
+}
+
 export function ChatEventRow({ event: ev, timeText, keywords = [], prefix, deleted = false }: Props) {
   const { t } = useI18n()
   const time = <span className="text-muted-foreground font-mono text-[11px] tabular-nums shrink-0">{timeText}</span>
@@ -51,6 +130,9 @@ export function ChatEventRow({ event: ev, timeText, keywords = [], prefix, delet
   switch (ev.type) {
     case 'chat': {
       const mention = ev.atUser?.nickname || ev.atUser?.uniqueId
+      const trailingEmotes = Array.isArray(ev.emotes)
+        ? ev.emotes.filter((em) => !em.code && Boolean(safeImageUrl(em.imageUrl)))
+        : []
       return (
         <div className="flex items-start gap-1.5 py-0.5">
           {avatar}
@@ -67,16 +149,17 @@ export function ChatEventRow({ event: ev, timeText, keywords = [], prefix, delet
             )}
             <strong className="text-sky-400 font-medium">{name}</strong>:{' '}
             {mention && <span className="text-sky-300/80 mr-1">@{mention}</span>}
-            <HighlightText
+            <CommentWithEmotes
               text={ev.comment || ''}
+              emotes={ev.emotes}
               keywords={keywords}
               className={deleted ? 'text-muted-foreground line-through opacity-45' : 'text-foreground/90'}
             />
-            {Array.isArray(ev.emotes) && ev.emotes.length > 0 && (
+            {trailingEmotes.length > 0 && (
               <span className="inline-flex items-center gap-0.5 ml-1 align-text-bottom">
-                {ev.emotes.map((em, idx) => {
-                  const safeUrl = safeImageUrl(em.imageUrl)
-                  return safeUrl ? (
+                {trailingEmotes.map((em, idx) => {
+                  const safeUrl = safeImageUrl(em.imageUrl)!
+                  return (
                     <img
                       key={`${em.emoteId || 'em'}-${idx}`}
                       src={safeUrl}
@@ -85,7 +168,7 @@ export function ChatEventRow({ event: ev, timeText, keywords = [], prefix, delet
                       loading="lazy"
                       referrerPolicy="no-referrer"
                     />
-                  ) : null
+                  )
                 })}
               </span>
             )}
@@ -127,7 +210,7 @@ export function ChatEventRow({ event: ev, timeText, keywords = [], prefix, delet
             {ev.comment && (
               <>
                 {' — '}
-                <HighlightText text={ev.comment} keywords={keywords} className="text-foreground/90" />
+                <CommentWithEmotes text={ev.comment} emotes={ev.emotes} keywords={keywords} className="text-foreground/90" />
               </>
             )}
           </span>
@@ -249,7 +332,7 @@ export function ChatEventRow({ event: ev, timeText, keywords = [], prefix, delet
             {ev.comment && (
               <>
                 {' — '}
-                <HighlightText text={ev.comment} keywords={keywords} className="text-foreground/90" />
+                <CommentWithEmotes text={ev.comment} emotes={ev.emotes} keywords={keywords} className="text-foreground/90" />
               </>
             )}
           </span>

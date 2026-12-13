@@ -17,9 +17,9 @@ const {
   listClipsFor,
   deleteClip,
 } = require('../lib/highlights');
-const { buildLeaderboard } = require('../lib/leaderboard');
-const { buildGiftEconomy, buildWordFrequency } = require('../lib/analytics');
-const { readBookmarks, addBookmark, removeBookmark, searchChat, autoTags } = require('../lib/bookmarks');
+const { buildLeaderboardAsync } = require('../lib/leaderboard');
+const { buildGiftEconomyAsync, buildWordFrequencyAsync } = require('../lib/analytics');
+const { readBookmarks, addBookmark, removeBookmark, searchChatAsync, autoTagsAsync } = require('../lib/bookmarks');
 const { invalidateRecordingsCache } = require('./record');
 
 const router = Router();
@@ -122,11 +122,11 @@ router.delete('/api/highlights/clip/:name', (req, res) => {
 // Top supporters / leaderboard for one recording.
 // Computed on-demand from <recording>.events.jsonl — no caching since the
 // aggregation is O(events) and runs in tens of ms even for long streams.
-router.get('/api/leaderboard/:recording', (req, res) => {
+router.get('/api/leaderboard/:recording', async (req, res) => {
   const name = resolveRecording(req.params.recording);
   if (!name) return res.status(404).json({ error: 'recording not found' });
   try {
-    const data = buildLeaderboard(name);
+    const data = await buildLeaderboardAsync(name);
     if (!data.ok) return res.status(400).json({ error: data.error });
     res.json(data);
   } catch (e) {
@@ -135,11 +135,11 @@ router.get('/api/leaderboard/:recording', (req, res) => {
 });
 
 // Gift economy heatmap + stats for one recording.
-router.get('/api/analytics/gifts/:recording', (req, res) => {
+router.get('/api/analytics/gifts/:recording', async (req, res) => {
   const name = resolveRecording(req.params.recording);
   if (!name) return res.status(404).json({ error: 'recording not found' });
   try {
-    const data = buildGiftEconomy(name);
+    const data = await buildGiftEconomyAsync(name);
     if (!data.ok) return res.status(400).json({ error: data.error });
     res.json(data);
   } catch (e) {
@@ -148,11 +148,11 @@ router.get('/api/analytics/gifts/:recording', (req, res) => {
 });
 
 // Word frequency / trending phrases for one recording.
-router.get('/api/analytics/words/:recording', (req, res) => {
+router.get('/api/analytics/words/:recording', async (req, res) => {
   const name = resolveRecording(req.params.recording);
   if (!name) return res.status(404).json({ error: 'recording not found' });
   try {
-    const data = buildWordFrequency(name);
+    const data = await buildWordFrequencyAsync(name);
     if (!data.ok) return res.status(400).json({ error: data.error });
     res.json(data);
   } catch (e) {
@@ -194,12 +194,12 @@ router.delete('/api/bookmarks/:recording/:id', (req, res) => {
 
 // ── Search ──
 
-router.get('/api/search/chat', (req, res) => {
+router.get('/api/search/chat', async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.status(400).json({ error: 'query too short (min 2 chars)' });
   if (q.length > 100) return res.status(400).json({ error: 'query too long (max 100 chars)' });
   try {
-    const results = searchChat(q);
+    const results = await searchChatAsync(q);
     res.json({ query: q, results });
   } catch (e) {
     res.status(500).json({ error: safeError(e) });
@@ -214,9 +214,9 @@ router.get('/api/search/status', (_req, res) => {
   }
 });
 
-router.post('/api/search/reindex', (_req, res) => {
+router.post('/api/search/reindex', async (_req, res) => {
   try {
-    const syncRes = db.syncAllRecordings({ force: true });
+    const syncRes = await db.syncAllRecordingsAsync({ force: true });
     res.json({ ok: true, ...syncRes, ...db.getIndexStats() });
   } catch (e) {
     res.status(500).json({ error: safeError(e) });
@@ -225,10 +225,14 @@ router.post('/api/search/reindex', (_req, res) => {
 
 // ── Auto-tags ──
 
-router.get('/api/tags/:recording', (req, res) => {
+router.get('/api/tags/:recording', async (req, res) => {
   const name = resolveRecording(req.params.recording);
   if (!name) return res.status(404).json({ error: 'recording not found' });
-  res.json({ recording: name, tags: autoTags(name) });
+  try {
+    res.json({ recording: name, tags: await autoTagsAsync(name) });
+  } catch (e) {
+    res.status(500).json({ error: safeError(e) });
+  }
 });
 
 module.exports = router;

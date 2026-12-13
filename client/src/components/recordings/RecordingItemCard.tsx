@@ -101,7 +101,7 @@ export function RecordingItemCard({
             <div className="text-[11px] text-muted-foreground truncate">{f.notes}</div>
           )}
           <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-            {f.platform && f.platform !== 'tiktok' && <PlatformBadge platform={f.platform} />}
+            {f.platform && f.platform !== 'tiktok' && <PlatformBadge platform={f.platform} target={f.name} />}
             {f.protected && (
               <Badge variant="secondary" className="text-[11px] px-1 py-0 bg-emerald-700/30 text-emerald-200 border-emerald-700/40">
                 <Lock className="w-2.5 h-2.5 mr-0.5" /> {t('savedFilterProtected')}

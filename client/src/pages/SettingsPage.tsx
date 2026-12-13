@@ -6,10 +6,12 @@ import {
   RefreshCw,
   AlertTriangle,
   Folder,
+  Globe,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { FolderBrowserModal } from '@/components/FolderBrowserModal'
 import { StorageAndRecordingSection } from '@/components/settings/StorageAndRecordingSection'
 import { EnginesAndConnectorSection } from '@/components/settings/EnginesAndConnectorSection'
@@ -26,13 +28,14 @@ import {
   getTikTokRateLimits,
 } from '@/lib/api'
 import { fmtBytes } from '@/lib/format'
-import { useI18n } from '@/lib/i18n'
+import { useI18n, SUPPORTED_LANGS, type LangCode } from '@/lib/i18n'
 import { useAccounts } from '@/lib/accountsContext'
 import type { AppSettings, DiskStatus, SearchIndexStatus, YtDlpStatus, EulerRateLimitsResponse } from '@/lib/types'
 import { toast } from 'sonner'
 
 export function SettingsPage() {
-  const { t } = useI18n()
+  const { lang, setLang, t } = useI18n()
+  const currentLang = SUPPORTED_LANGS.find((l) => l.code === lang) ?? SUPPORTED_LANGS[0]
   const { refresh: refreshAccounts } = useAccounts()
   const idPrefix = useId()
   const [settings, setSettings] = useState<AppSettings | null>(null)
@@ -164,7 +167,6 @@ export function SettingsPage() {
     setSaving(true)
     try {
       const patch: Record<string, unknown> = {
-        recordingsDir: recordingsDir.trim(),
         minFreeGb: parseNumericField(minFreeGb, settings?.minFreeGb ?? 2),
         maxRecordingsGb: parseNumericField(maxRecordingsGb, settings?.maxRecordingsGb ?? 0),
         retentionDays: parseNumericField(retentionDays, settings?.retentionDays ?? 0),
@@ -176,7 +178,6 @@ export function SettingsPage() {
         organizeByCreator,
         filenameTemplate: filenameTemplate.trim() || '{username}_{date}_{time}',
         recordFormat,
-        telegramChatId: telegramChatId.trim(),
         ytdlpChannel,
         ytdlpJsRuntime,
         ytdlpImpersonate: ytdlpImpersonate === 'off' ? '' : ytdlpImpersonate,
@@ -191,6 +192,12 @@ export function SettingsPage() {
         notifyOnPkStart,
         notifyOnStreamSuspended,
         notifyBigGiftDiamonds: parseNumericField(notifyBigGiftDiamonds, settings?.notifyBigGiftDiamonds ?? 0),
+      }
+      if (recordingsDir.trim() !== (settings?.recordingsDir || '')) {
+        patch.recordingsDir = recordingsDir.trim()
+      }
+      if (telegramChatId.trim() !== (settings?.telegramChatId || '')) {
+        patch.telegramChatId = telegramChatId.trim()
       }
       if (proxyUrl.trim()) patch.proxyUrl = proxyUrl.trim()
       if (discordWebhookUrl.trim()) patch.discordWebhookUrl = discordWebhookUrl.trim()
@@ -218,7 +225,7 @@ export function SettingsPage() {
         : { telegramBotToken: '', telegramChatId: '' }
       const res = await saveSettings(patch)
       setDisk(res.disk)
-      applySettingsToForm(res.settings)
+      setSettings(res.settings)
       if (which === 'discord') setDiscordWebhookUrl('')
       else { setTelegramBotToken(''); setTelegramChatId('') }
       toast.info(t('settingsSaved'))
@@ -246,7 +253,7 @@ export function SettingsPage() {
     try {
       const res = await saveSettings({ proxyUrl: '' })
       setDisk(res.disk)
-      applySettingsToForm(res.settings)
+      setSettings(res.settings)
       setProxyUrl('')
       void refreshAccounts()
       toast.info(t('settingsSaved'))
@@ -399,6 +406,41 @@ export function SettingsPage() {
               </Button>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* 2. General & Language Card */}
+      <Card className="border-border/80">
+        <CardContent className="space-y-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <Globe className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+            <span>{t('settingsGroupGeneral')}</span>
+          </div>
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-foreground">{t('langSelectLabel')}</div>
+              <div className="text-[11px] text-muted-foreground">{t('settingsLangDesc')}</div>
+            </div>
+            <Select value={lang} onValueChange={(v) => { if (v) setLang(v as LangCode) }}>
+              <SelectTrigger
+                aria-label={t('langSelectLabel')}
+                className="w-full sm:w-64 h-8 text-xs bg-secondary/70 border-border/80"
+                size="sm"
+              >
+                <span className="flex flex-1 items-center gap-2 min-w-0">
+                  <Globe className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate">{currentLang.label}</span>
+                </span>
+              </SelectTrigger>
+              <SelectContent align="end" alignItemWithTrigger={false} className="w-(--anchor-width) min-w-60 max-h-72 overflow-y-auto">
+                {SUPPORTED_LANGS.map((l) => (
+                  <SelectItem key={l.code} value={l.code} className="py-1.5 text-xs">
+                    {l.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </CardContent>
       </Card>
 

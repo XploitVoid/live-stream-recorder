@@ -1,23 +1,23 @@
-// check.js — Check whether a TikTok user is currently live.
-// Usage: node check.js <username>
-//   e.g. node check.js tv_asahi_news
+// cli/check.js — Check whether a TikTok user is currently live.
+// Usage: node cli/check.js <username>
+//   e.g. node cli/check.js tv_asahi_news
 //
 // Exit codes:
 //   0 = live
 //   1 = not live
 //   2 = error / user not found
 
-const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
+const { dataPath } = require('../lib/data-dir');
+require('dotenv').config({ path: dataPath('.env'), quiet: true });
 if (!process.env.QUIET_LOGS) process.env.QUIET_LOGS = '1';
-const { getProvider, parseChannelInput } = require('./lib/providers');
-const stealth = require('./lib/stealth');
-const { safeError } = require('./lib/utils');
+const { getProvider, parseChannelInput } = require('../lib/providers');
+const stealth = require('../lib/stealth');
+const { safeError } = require('../lib/utils');
 
 async function main() {
   const { platform, username } = parseChannelInput(process.argv[2], 'tiktok');
   if (!username) {
-    console.error('Usage: node check.js <channel_or_url>');
+    console.error('Usage: node cli/check.js <channel_or_url>');
     process.exitCode = 2;
     return;
   }

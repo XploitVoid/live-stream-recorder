@@ -773,3 +773,20 @@ test('notifications.formatMessage, settings alert options, and ChatSession alert
     });
   }
 });
+
+test('room ensures WebcastHttpClient uses https:// for TikTok hosts and http:// for loopback', () => {
+  const conn = new TikTokLiveConnection('bankprime3', {});
+  const wc = conn.webClient;
+
+  assert.equal(wc.isSecure('www.tiktok.com'), true);
+  assert.equal(wc.getBaseUrl('www.tiktok.com'), 'https://www.tiktok.com');
+  assert.equal(wc.isSecure('webcast.tiktok.com'), true);
+  assert.equal(wc.getBaseUrl('webcast.tiktok.com'), 'https://webcast.tiktok.com');
+
+  assert.equal(wc.isSecure('localhost'), false);
+  assert.equal(wc.getBaseUrl('localhost:8080'), 'http://localhost:8080');
+  assert.equal(wc.isSecure('127.0.0.1:8080'), false);
+  assert.equal(wc.getBaseUrl('127.0.0.1:8080'), 'http://127.0.0.1:8080');
+  assert.equal(wc.isSecure('[::1]:8080'), false);
+  assert.equal(wc.getBaseUrl('[::1]:8080'), 'http://[::1]:8080');
+});

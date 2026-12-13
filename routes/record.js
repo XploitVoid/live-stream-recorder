@@ -6,7 +6,7 @@ const path = require('path');
 const accounts = require('../lib/accounts');
 const stealth = require('../lib/stealth');
 const { parseChannelInput, derivePlatformFromFilename, stripPlatformPrefix } = require('../lib/providers');
-const { safeError, sanitizeQuality, sanitizeAudioBitrate, resolveRecordingPath, readEvents, parseStartTimeFromName, buildSubtitlesFromEvents } = require('../lib/utils');
+const { safeError, safeFilename, sanitizeQuality, sanitizeAudioBitrate, resolveRecordingPath, assertPathInsideRealDir, readEventsSliceAsync, parseStartTimeFromName, buildSubtitlesFromFileAsync } = require('../lib/utils');
 const db = require('../lib/db');
 const {
   recorderEvents,
@@ -19,7 +19,7 @@ const {
 const {
   getRecordingsDir,
   getClipsDir,
-  listRecordingFiles,
+  scanRecordingsCatalogAsync,
   deleteRecordingBundle,
   readMeta,
   updateRecordingMeta,
@@ -29,7 +29,7 @@ const {
   compressRecording,
   mergeRecordingParts,
 } = require('../lib/storage');
-const { analyzeRecording } = require('../lib/highlights');
+const { analyzeRecordingAsync } = require('../lib/highlights');
 
 const router = Router();
 
@@ -134,7 +134,7 @@ const RECORDINGS_LIST_TTL_MS = 2000;
 function invalidateRecordingsCache() { recordingsCache = { ts: 0, data: null }; }
 recorderEvents.on('recordings', invalidateRecordingsCache);
 
-router.get('/api/recordings', (_req, res) => {
+router.get('/api/recordings', async (_req, res) => {
   const now = Date.now();
   if (recordingsCache.data && now - recordingsCache.ts < RECORDINGS_LIST_TTL_MS) {
     return res.json(recordingsCache.data);
@@ -144,35 +144,43 @@ router.get('/api/recordings', (_req, res) => {
     // Cache the highlights sidecar dir listing so we don't readdir for every mp4.
     const clipsDir = getClipsDir();
     let clipFiles = [];
-    try { clipFiles = fs.readdirSync(clipsDir); } catch {}
+    try { clipFiles = await fs.promises.readdir(clipsDir); } catch {}
     const activeFiles = activeFilePaths();
 
-    const files = listRecordingFiles()
-      .map((f) => {
-        const resolved = resolveRecordingPath(recordingsDir, f, '.mp4');
-        if (!resolved) return null;
-        const fullPath = resolved.full;
-        let st;
-        try { st = fs.statSync(fullPath); } catch { return null; }
-        const sidecar = fullPath.replace(/\.mp4$/i, '.events.jsonl');
-        const highlightsFile = fullPath.replace(/\.mp4$/i, '.highlights.json');
-        let highlightCount = 0;
-        try {
-          if (fs.existsSync(highlightsFile)) {
-            const data = JSON.parse(fs.readFileSync(highlightsFile, 'utf8'));
-            highlightCount = (data?.candidates || []).length;
-          }
-        } catch {}
+    const scanned = await scanRecordingsCatalogAsync('.mp4');
+    const files = scanned
+      .map((entry) => {
+        const segs = String(entry.name || '').split('/');
+        if (segs.length < 1 || segs.length > 2 || segs.some((s) => !s || safeFilename(s) !== s)) {
+          return null;
+        }
+        const f = segs.join('/');
+        const folder = segs.length === 2 ? segs[0] : null;
+        const artifactStem = segs.join('__').replace(/\.[^.]+$/, '');
+        const fullPath = path.resolve(recordingsDir, ...segs);
+
+        let meta = null;
+        if (entry.metaJson) {
+          try { meta = JSON.parse(entry.metaJson); } catch {}
+        }
+        let spriteMeta = null;
+        if (entry.spriteJson) {
+          try { spriteMeta = JSON.parse(entry.spriteJson); } catch {}
+        }
+        const hasThumb = !!entry.hasThumb;
+        const thumbUrl = hasThumb ? `/files/thumbs/${encodeURIComponent(artifactStem + '.jpg')}` : null;
+        const spriteUrl = spriteMeta ? `/files/thumbs/${encodeURIComponent(artifactStem + '_sprite.jpg')}` : null;
+
         // Count generated clips matching this recording's prefix.
-        const prefix = `${resolved.artifactStem}_clip_`;
+        const prefix = `${artifactStem}_clip_`;
         let clipCount = 0;
         for (const c of clipFiles) {
           if (c.startsWith(prefix) && c.endsWith('.mp4')) clipCount++;
         }
-        const meta = readMeta(f);
+
         const isActive = activeFiles.has(fullPath);
-        const needsMedia = meta?.vcodec === undefined || (!!meta.vcodec && !meta.hasThumb);
-        if (!isActive && needsMedia && st.size > 0 && !isMediaProbeCoolingDown(f)) {
+        const needsMedia = meta?.vcodec === undefined || (!!meta.vcodec && !hasThumb);
+        if (!isActive && needsMedia && entry.sizeBytes > 0 && !isMediaProbeCoolingDown(f)) {
           // Lazily kick off background thumbnail/probe generation for completed files
           setImmediate(() => {
             ensureThumbnailAndMeta(f)
@@ -181,22 +189,22 @@ router.get('/api/recordings', (_req, res) => {
           });
         }
         return {
-          name: f, sizeBytes: st.size, mtime: st.mtimeMs,
-          platform: derivePlatformFromFilename(f, meta, resolved.folder),
-          hasEvents: fs.existsSync(sidecar),
-          highlightCount,
+          name: f, sizeBytes: entry.sizeBytes, mtime: entry.mtimeMs,
+          platform: derivePlatformFromFilename(f, meta, folder),
+          hasEvents: !!entry.hasEvents,
+          highlightCount: entry.highlightCount || 0,
           clipCount,
           durationSec: meta?.durationSec ?? null,
           width: meta?.width ?? null,
           height: meta?.height ?? null,
           fps: meta?.fps ?? null,
           vcodec: meta?.vcodec ?? null,
-          thumbUrl: meta?.thumbUrl ?? null,
-          spriteUrl: meta?.spriteUrl ?? null,
-          spriteMeta: meta?.spriteMeta ?? null,
+          thumbUrl,
+          spriteUrl,
+          spriteMeta,
           protected: !!meta?.protected,
-          displayTitle: meta?.displayTitle ?? null,
-          notes: meta?.notes ?? '',
+          displayTitle: typeof meta?.displayTitle === 'string' && meta.displayTitle ? meta.displayTitle : null,
+          notes: typeof meta?.notes === 'string' ? meta.notes : '',
         };
       })
       .filter(Boolean)
@@ -208,7 +216,7 @@ router.get('/api/recordings', (_req, res) => {
   }
 });
 
-router.get('/api/recordings/:name', (req, res) => {
+router.get('/api/recordings/:name', async (req, res) => {
   const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   const { name, full, folder, fileName } = resolved;
@@ -224,15 +232,29 @@ router.get('/api/recordings/:name', (req, res) => {
       : null;
   const startMs = parseStartTimeFromName(name) || metaStartMs;
   const eventsFile = full.replace(/\.mp4$/i, '.events.jsonl');
+  const offset = req.query.offset !== undefined ? Math.max(0, Number(req.query.offset) || 0) : 0;
+  const limit = req.query.limit !== undefined && Number(req.query.limit) > 0 ? Number(req.query.limit) : undefined;
+  const typeFilter = typeof req.query.type === 'string' && req.query.type.trim() ? req.query.type.trim() : undefined;
+  const tail = req.query.tail === '1' || req.query.tail === 'true';
+
   let events = [];
+  let eventCount = 0;
+  let hasCaptions = false;
   let eventsExists = false;
   try {
-    if (fs.existsSync(eventsFile)) {
+    if (assertPathInsideRealDir(getRecordingsDir(), eventsFile) && fs.existsSync(eventsFile)) {
       eventsExists = true;
-      const rawEvents = readEvents(eventsFile, { sort: false });
-      events = startMs
-        ? rawEvents.map((ev) => (ev.ts ? { ...ev, t: (ev.ts - startMs) / 1000 } : ev))
-        : rawEvents;
+      const sliced = await readEventsSliceAsync(eventsFile, {
+        sort: false,
+        startMs,
+        offset,
+        limit,
+        typeFilter,
+        tail,
+      });
+      events = sliced.events;
+      eventCount = sliced.totalCount;
+      hasCaptions = sliced.hasCaptions;
     }
   } catch (e) {
     return res.status(500).json({ error: safeError(e) });
@@ -243,11 +265,9 @@ router.get('/api/recordings/:name', (req, res) => {
   const platform = derivePlatformFromFilename(name, meta, folder);
   const username = meta?.username || (folder ? stripPlatformPrefix(folder) : null) || (userMatch ? userMatch[1] : null);
 
-  const hasCaptions = events.some((ev) => ev.type === 'caption' && typeof ev.text === 'string' && ev.text.trim().length > 0);
-
   res.json({
     name, platform, username, sizeBytes: st.size, startMs, mtimeMs: st.mtimeMs,
-    eventsExists, hasCaptions, eventCount: events.length, events,
+    eventsExists, hasCaptions, eventCount, events,
     protected: !!meta?.protected,
     displayTitle: meta?.displayTitle ?? null,
     notes: meta?.notes ?? '',
@@ -256,16 +276,55 @@ router.get('/api/recordings/:name', (req, res) => {
   });
 });
 
-router.get('/api/recordings/:name/subtitles', (req, res) => {
+router.get('/api/recordings/:name/events', async (req, res) => {
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
+  if (!resolved) return res.status(400).json({ error: 'bad name' });
+  const { name, full } = resolved;
+  if (!fs.existsSync(full)) return res.status(404).json({ error: 'not found' });
+
+  const meta = readMeta(name);
+  const rawStartedAt = meta?.startedAt;
+  const metaStartMs =
+    rawStartedAt != null && rawStartedAt !== '' && Number.isFinite(Number(rawStartedAt)) && Number(rawStartedAt) > 0
+      ? Number(rawStartedAt)
+      : null;
+  const startMs = parseStartTimeFromName(name) || metaStartMs;
+  const eventsFile = full.replace(/\.mp4$/i, '.events.jsonl');
+  if (!assertPathInsideRealDir(getRecordingsDir(), eventsFile) || !fs.existsSync(eventsFile)) {
+    return res.json({ events: [], totalCount: 0, hasCaptions: false });
+  }
+
+  const offset = req.query.offset !== undefined ? Math.max(0, Number(req.query.offset) || 0) : 0;
+  const limit = req.query.limit !== undefined && Number(req.query.limit) > 0 ? Number(req.query.limit) : undefined;
+  const typeFilter = typeof req.query.type === 'string' && req.query.type.trim() ? req.query.type.trim() : undefined;
+  const tail = req.query.tail === '1' || req.query.tail === 'true';
+
+  try {
+    const sliced = await readEventsSliceAsync(eventsFile, {
+      sort: false,
+      startMs,
+      offset,
+      limit,
+      typeFilter,
+      tail,
+    });
+    res.json(sliced);
+  } catch (e) {
+    res.status(500).json({ error: safeError(e) });
+  }
+});
+
+router.get('/api/recordings/:name/subtitles', async (req, res) => {
   const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   const { name, full } = resolved;
   if (!fs.existsSync(full)) return res.status(404).json({ error: 'not found' });
 
   const eventsFile = full.replace(/\.mp4$/i, '.events.jsonl');
-  if (!fs.existsSync(eventsFile)) return res.status(404).json({ error: 'no captions available' });
+  if (!assertPathInsideRealDir(getRecordingsDir(), eventsFile) || !fs.existsSync(eventsFile)) return res.status(404).json({ error: 'no captions available' });
 
-  const format = String(req.query.format || 'vtt').toLowerCase() === 'srt' ? 'srt' : 'vtt';
+  const rawFmt = String(req.query.format || 'vtt').toLowerCase();
+  const format = rawFmt === 'srt' ? 'srt' : rawFmt === 'ass' ? 'ass' : 'vtt';
   const meta = readMeta(name);
   const rawStartedAt = meta?.startedAt;
   const metaStartMs =
@@ -274,19 +333,23 @@ router.get('/api/recordings/:name/subtitles', (req, res) => {
       : null;
   const startMs = parseStartTimeFromName(name) || metaStartMs;
 
-  let rawEvents;
+  let subRes;
   try {
-    rawEvents = readEvents(eventsFile, { sort: true });
+    subRes = await buildSubtitlesFromFileAsync(eventsFile, { startMs, format });
   } catch (e) {
     return res.status(500).json({ error: safeError(e) });
   }
 
-  const { content, count } = buildSubtitlesFromEvents(rawEvents, startMs, format);
+  const { content, count } = subRes;
   if (count === 0) return res.status(404).json({ error: 'no captions available' });
 
-  res.setHeader('Content-Type', format === 'srt' ? 'application/x-subrip; charset=utf-8' : 'text/vtt; charset=utf-8');
+  const contentType =
+    format === 'srt' ? 'application/x-subrip; charset=utf-8' :
+    format === 'ass' ? 'text/x-ssa; charset=utf-8' :
+    'text/vtt; charset=utf-8';
+  res.setHeader('Content-Type', contentType);
   if (req.query.download === '1') {
-    const safeBase = path.basename(name, '.mp4').replace(/[^\w.-]+/g, '_');
+    const safeBase = path.basename(name).replace(/\.mp4$/i, '').replace(/[^\w.-]+/g, '_');
     res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.${format}"`);
   }
   res.send(content);
@@ -301,10 +364,10 @@ router.post('/api/recordings/merge', async (req, res) => {
       activeFiles: activeFilePaths(),
     });
     if (out.hasEvents) {
-      try { analyzeRecording(out.name); } catch {}
+      await analyzeRecordingAsync(out.name, { includeAudio: false }).catch(() => {});
     }
     try {
-      db.indexRecording(out.name);
+      await db.indexRecordingAsync(out.name).catch(() => {});
       for (const del of out.deletedSources || []) db.removeRecording(del);
     } catch {}
     invalidateRecordingsCache();
@@ -367,7 +430,7 @@ router.post('/api/recordings/:name/compress', async (req, res) => {
   const preset = req.body?.preset === 'compact' ? 'compact' : 'balanced';
   try {
     const out = await compressRecording(resolved.name, preset);
-    try { db.indexRecording(out.name); } catch {}
+    await db.indexRecordingAsync(out.name).catch(() => {});
     invalidateRecordingsCache();
     console.log(`[audit] compress: ${resolved.name} (${preset}) -> ${out.name} (${out.sizeBytes} bytes)`);
     res.json({ ok: true, ...out });

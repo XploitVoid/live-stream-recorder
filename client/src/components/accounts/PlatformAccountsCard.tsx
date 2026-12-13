@@ -55,6 +55,8 @@ interface Props {
   setSessionId: (v: string) => void
   ttTargetIdc: string
   setTtTargetIdc: (v: string) => void
+  cookieDomain: string
+  setCookieDomain: (v: string) => void
   savingAccount: boolean
   onSwitch: (id?: string, platform?: Platform) => void
   onCheckAll: () => void
@@ -80,6 +82,8 @@ export function PlatformAccountsCard({
   setSessionId,
   ttTargetIdc,
   setTtTargetIdc,
+  cookieDomain,
+  setCookieDomain,
   savingAccount,
   onSwitch,
   onCheckAll,
@@ -157,6 +161,11 @@ export function PlatformAccountsCard({
                     <span className="text-[11px] font-mono text-muted-foreground/80 tabular-nums">
                       {acc.sessionPreview}
                     </span>
+                    {acc.cookieDomain && (
+                      <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-mono">
+                        {acc.cookieDomain}
+                      </Badge>
+                    )}
                     {active && (
                       <Badge
                         variant="secondary"
@@ -273,13 +282,21 @@ export function PlatformAccountsCard({
               placeholder={t(TOKEN_PLACEHOLDER_KEYS[accPlatform])}
               value={sessionId}
               onChange={(e) => setSessionId(e.target.value)}
-              className={`h-8 text-xs font-mono ${accPlatform !== 'tiktok' ? 'sm:col-span-2' : ''}`}
+              className={`h-8 text-xs font-mono ${accPlatform !== 'tiktok' && accPlatform !== 'ytdlp' ? 'sm:col-span-2' : ''}`}
             />
             {accPlatform === 'tiktok' && (
               <Input
                 placeholder={t('accTargetIdcPlaceholder')}
                 value={ttTargetIdc}
                 onChange={(e) => setTtTargetIdc(e.target.value)}
+                className="h-8 text-xs font-mono"
+              />
+            )}
+            {accPlatform === 'ytdlp' && (
+              <Input
+                placeholder={t('accCookieDomainPlaceholder')}
+                value={cookieDomain}
+                onChange={(e) => setCookieDomain(e.target.value)}
                 className="h-8 text-xs font-mono"
               />
             )}
@@ -293,7 +310,7 @@ export function PlatformAccountsCard({
               type="button"
               size="xs"
               onClick={onAddAccount}
-              disabled={savingAccount || !sessionId.trim()}
+              disabled={savingAccount || !sessionId.trim() || (accPlatform === 'ytdlp' && !cookieDomain.trim())}
               className="h-8 px-4 cursor-pointer"
             >
               <Save className="w-3 h-3 mr-1.5" />

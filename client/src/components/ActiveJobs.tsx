@@ -168,7 +168,7 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
                         </>
                       )}
                     </Badge>
-                    <PlatformBadge platform={j.platform || 'tiktok'} />
+                    <PlatformBadge platform={j.platform || 'tiktok'} target={j.username} />
                     <span className="font-medium font-mono text-sm">{formatDisplayHandle(j.platform, j.username)}</span>
                     <span className="text-xs text-muted-foreground font-mono">{j.kind}/{j.quality}</span>
                     {!!j.part && j.part > 1 && (

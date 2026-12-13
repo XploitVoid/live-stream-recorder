@@ -161,6 +161,18 @@
   html {
     @apply font-sans;
     }
+  html:lang(ja) {
+    font-family: 'Inter Variable', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', 'Meiryo', ui-sans-serif, system-ui, sans-serif;
+    }
+  html:lang(ko) {
+    font-family: 'Inter Variable', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', ui-sans-serif, system-ui, sans-serif;
+    }
+  html:lang(zh-Hans) {
+    font-family: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', ui-sans-serif, system-ui, sans-serif;
+    }
+  html:lang(zh-Hant) {
+    font-family: 'Inter Variable', 'PingFang TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Noto Sans TC', ui-sans-serif, system-ui, sans-serif;
+    }
 }
 
 /* ── Custom scrollbar ── */

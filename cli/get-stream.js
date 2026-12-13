@@ -1,20 +1,20 @@
-// get-stream.js — Print HLS / FLV pull URLs for a live TikTok user.
-// Usage: node get-stream.js <username>
-//   e.g. node get-stream.js tv_asahi_news
+// cli/get-stream.js — Print HLS / FLV pull URLs for a live TikTok user.
+// Usage: node cli/get-stream.js <username>
+//   e.g. node cli/get-stream.js tv_asahi_news
 //
 // Output is JSON on stdout. Exits non-zero if user is not live.
 
-const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
+const { dataPath } = require('../lib/data-dir');
+require('dotenv').config({ path: dataPath('.env'), quiet: true });
 if (!process.env.QUIET_LOGS) process.env.QUIET_LOGS = '1';
-const { getProvider, parseChannelInput } = require('./lib/providers');
-const stealth = require('./lib/stealth');
-const { safeError } = require('./lib/utils');
+const { getProvider, parseChannelInput } = require('../lib/providers');
+const stealth = require('../lib/stealth');
+const { safeError } = require('../lib/utils');
 
 async function main() {
   const { platform, username } = parseChannelInput(process.argv[2], 'tiktok');
   if (!username) {
-    console.error('Usage: node get-stream.js <channel_or_url>');
+    console.error('Usage: node cli/get-stream.js <channel_or_url>');
     process.exit(2);
   }
 

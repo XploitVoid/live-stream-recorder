@@ -237,6 +237,9 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
       }
     }
     const handler = (ev: Event) => {
+      if (pendingSeekRef.current != null && media.readyState < 1 && ev.type === 'timeupdate') {
+        return
+      }
       syncToTime(media.currentTime)
       const whole = Math.floor(media.currentTime)
       if (ev.type === 'seeked' || whole !== lastWholeSec) {
@@ -270,7 +273,9 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
     if (events.length === 0) return
     let cancelled = false
     const media = (audioMode ? audioRef.current : videoRef.current) as HTMLMediaElement | null
-    const tPos = media && Number.isFinite(media.currentTime) ? media.currentTime : 0
+    const tPos =
+      pendingSeekRef.current ??
+      (media && Number.isFinite(media.currentTime) ? media.currentTime : 0)
     Promise.resolve().then(() => {
       if (!cancelled) syncToTime(tPos)
     })
@@ -312,9 +317,12 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
     }
   }, [file, creatorUsername, audioMode, audioUrl])
 
+  const getEffectiveMediaTime = (media: HTMLMediaElement | null) =>
+    pendingSeekRef.current ?? (media && Number.isFinite(media.currentTime) ? media.currentTime : 0)
+
   const toggleAudioMode = async () => {
     if (audioMode) {
-      const resumeAt = audioRef.current?.currentTime || 0
+      const resumeAt = getEffectiveMediaTime(audioRef.current)
       audioRef.current?.pause()
       pendingSeekRef.current = resumeAt > 0 ? resumeAt : null
       pendingPlayRef.current = false
@@ -324,7 +332,7 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
     if (!file) return
     const targetFile = file
     const reqSeq = ++audioReqSeqRef.current
-    const resumeAt = videoRef.current?.currentTime || 0
+    const resumeAt = getEffectiveMediaTime(videoRef.current)
     videoRef.current?.pause()
     if (!audioUrl) {
       setLoadingAudio(true)
@@ -427,9 +435,10 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
     shownIdsRef.current.clear()
     lastTimeRef.current = 0
     setShown([])
-    const media = audioMode ? audioRef.current : videoRef.current
-    if (media) {
-      syncToTime(media.currentTime, value)
+    const media = (audioMode ? audioRef.current : videoRef.current) as HTMLMediaElement | null
+    const tPos = getEffectiveMediaTime(media)
+    if (media || tPos > 0) {
+      syncToTime(tPos, value)
     }
   }
 

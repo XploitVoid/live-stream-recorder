@@ -19,7 +19,9 @@ import {
   MORE_PLATFORMS,
   PLATFORM_LABEL_KEYS,
   cn,
+  detectYtDlpSiteBrand,
   normalizePlatform,
+  type YtDlpSiteBrandId,
 } from '@/lib/utils'
 import type { Platform } from '@/lib/types'
 
@@ -38,6 +40,18 @@ const BADGE_STYLES: Record<Platform, string> = {
   mixch: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
   rutube: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30',
   ytdlp: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+}
+
+const YTDLP_SITE_BADGE_STYLES: Record<YtDlpSiteBrandId, string> = {
+  x: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-200 border-zinc-400/35',
+  douyin: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30',
+  douyu: 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30',
+  huya: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+  kwai: 'bg-orange-600/15 text-orange-700 dark:text-orange-300 border-orange-500/30',
+  pandatv: 'bg-slate-500/15 text-slate-700 dark:text-slate-200 border-slate-400/35',
+  flextv: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30',
+  popkon: 'bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-500/30',
+  rplay: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
 }
 
 const ACTIVE_SWITCH_STYLES: Record<Platform, string> = {
@@ -59,20 +73,27 @@ const ACTIVE_SWITCH_STYLES: Record<Platform, string> = {
 
 export function PlatformBadge({
   platform = 'tiktok',
+  target,
   className,
 }: {
   platform?: Platform
+  target?: string | null
   className?: string
 }) {
   const { t } = useI18n()
   const plat = normalizePlatform(platform)
+  const siteBrand = plat === 'ytdlp' ? detectYtDlpSiteBrand(target) : null
+  const iconId = siteBrand ? siteBrand.id : plat
+  const badgeStyle = siteBrand ? YTDLP_SITE_BADGE_STYLES[siteBrand.id] : BADGE_STYLES[plat]
+  const label = siteBrand ? siteBrand.label : t(PLATFORM_LABEL_KEYS[plat])
   return (
     <Badge
       variant="secondary"
-      className={cn('text-[11px] px-1.5 py-0 font-medium gap-1 shrink-0', BADGE_STYLES[plat], className)}
+      title={siteBrand ? `${siteBrand.label} · ${t(PLATFORM_LABEL_KEYS.ytdlp)}` : undefined}
+      className={cn('text-[11px] px-1.5 py-0 font-medium gap-1 shrink-0', badgeStyle, className)}
     >
-      <PlatformIcon id={plat} variant="glyph" className="w-3 h-3" />
-      <span>{t(PLATFORM_LABEL_KEYS[plat])}</span>
+      <PlatformIcon id={iconId} variant="glyph" className="w-3 h-3" />
+      <span>{label}</span>
     </Badge>
   )
 }

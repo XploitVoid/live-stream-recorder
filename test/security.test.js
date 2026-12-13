@@ -256,6 +256,7 @@ test('server HTTP integration: auth cookie, DNS rebinding, CSRF, traversal, and 
     assert.equal(healthRes.headers.get('x-powered-by'), null);
     assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(healthRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
     assert.ok(healthRes.headers.get('content-security-policy'));
     const csp = healthRes.headers.get('content-security-policy');
     assert.match(csp, /worker-src 'self' blob:/);

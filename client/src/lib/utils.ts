@@ -15,6 +15,9 @@ export {
   formatChannelInputValue,
   parseChannelInput,
   formatDisplayHandle,
+  detectYtDlpSiteBrand,
+  type YtDlpSiteBrand,
+  type YtDlpSiteBrandId,
 } from './platforms'
 
 export function cn(...inputs: ClassValue[]) {

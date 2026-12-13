@@ -5,7 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-14
+
+### Added
+- **Optional Hybrid Rust Native Layer:** Added `native/tlr-core` (`napi-rs` addon for async analytics, Smart Highlights v2, subtitles, leaderboard, chat search, BiliBili binary framing, MP4/TS media ops, and audio peak RMS), `native/tlr-stream-proxy` (Axum SSRF-safe HLS/YouTube live pump & direct-ingest sidecar), and `native/tlr-launcher` (cross-platform system-tray & portable launcher), with 100% pure-JS fallback (`TLR_DISABLE_NATIVE=1`), build script (`npm run build:native`), and cross-platform CI workflow (`.github/workflows/native-build.yml`).
+- **12-Language Studio Localization:** Expanded Web UI localization to 12 languages with 100% key and placeholder parity (`en`, `th`, `ja`, `ko`, `zh-Hans`, `zh-Hant`, `id`, `vi`, `es`, `pt-BR`, `ru`, `fr`) in `client/src/lib/locales/`.
+- **Background SQLite FTS5 Worker Indexing:** Added `lib/db-core.js` and `lib/db-worker.js` to offload bulk FTS5 indexing from the main event loop.
+
+### Changed
+- Reorganized standalone CLI scripts (`check.js`, `get-stream.js`, `record.js`) into `cli/` and Windows batch helpers into `scripts/win/`, updated `package.json`, `Dockerfile`, and `README.md`, and added `.gitattributes` for consistent cross-platform line endings.
+- Enhanced multi-platform chat rendering, platform metadata/badges, and UI components across `client/src/`.
+
+### Security & Fixed
+- **Encrypted Settings Secrets at Rest:** Added shared AES-256-GCM helper (`lib/secret-store.js`) to encrypt sensitive fields (`proxyUrl`, `discordWebhookUrl`, `telegramBotToken`) stored in `settings.json`.
+- **Comprehensive Security & Streaming Hardening:** Added DNS pinning & loopback SSRF guards across proxy/recorder/transcode/sidecar, BiliBili cumulative decompression budgets & backslash host bypass blocks, `yt-dlp` per-domain cookie isolation, mixed-slash UNC/device path & ancestor realpath validation, `HEAD` cross-origin blocking on sensitive endpoints, `yt-dlp`/FFmpeg proxy passing via env (no CLI argv leaks), multi-line stderr secret redaction, HLS manifest size-overflow guards, and provider/pump stability fixes.
 
 ## [2.1.1] - 2026-12-03
 

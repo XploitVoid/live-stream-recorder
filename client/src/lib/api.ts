@@ -423,6 +423,7 @@ export interface AccountInfo {
   platform?: Platform
   hasSession: boolean
   sessionPreview: string
+  cookieDomain?: string
   health?: AccountHealth | null
 }
 
@@ -480,8 +481,20 @@ export interface StealthRotateResponse extends StealthStatus {
 
 export const getAccounts = () => json<AccountsResponse>('/api/accounts')
 
-export const addAccount = (label: string, sessionId: string, ttTargetIdc?: string, platform?: Platform) =>
-  post<{ ok: boolean; id: string; label: string; platform?: Platform }>('/api/accounts', { label, sessionId, ttTargetIdc, platform })
+export const addAccount = (
+  label: string,
+  sessionId: string,
+  ttTargetIdc?: string,
+  platform?: Platform,
+  cookieDomain?: string,
+) =>
+  post<{ ok: boolean; id: string; label: string; platform?: Platform; cookieDomain?: string }>('/api/accounts', {
+    label,
+    sessionId,
+    ttTargetIdc,
+    platform,
+    ...(cookieDomain ? { cookieDomain } : {}),
+  })
 
 export const deleteAccount = (id: string) =>
   json<void>(`/api/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' })

@@ -4,9 +4,12 @@ const { Router } = require('express');
 const {
   isAllowedProxyUrl,
   registerDynamicCdnUrl,
+  listActiveDynamicCdnHosts,
   isValidStreamUrl,
   safeError,
 } = require('../lib/utils');
+const { getActiveProxyUrl } = require('../lib/proxy-config');
+const { isStreamProxyAvailable, fetchViaSidecar } = require('../lib/native/stream-proxy');
 const { getStealthMode, isPlatformStealth, getStealthHeaders, assertStealthTransportAllowed } = require('../lib/stealth');
 const { inferPlatformFromHost } = require('../lib/transcode');
 const {
@@ -37,19 +40,65 @@ router.get('/api/proxy', async (req, res) => {
     const stealthActive = getStealthMode() || isPlatformStealth(plat);
     assertStealthTransportAllowed(plat, { forceAnon: stealthActive });
     const referer = resolveRefererForHost(targetHost);
-    const upstream = await safeFetch(target, {
-      headers: getStealthHeaders({
-        isAnon: stealthActive,
-        platform: plat,
-        scopeKey: targetHost,
-        referer,
-      }),
+    const reqHeaders = getStealthHeaders({
+      isAnon: stealthActive,
+      platform: plat,
+      scopeKey: targetHost,
+      referer,
     });
+    let upstream = null;
+    if (isStreamProxyAvailable()) {
+      try {
+        upstream = await fetchViaSidecar({
+          url: target,
+          headers: reqHeaders,
+          proxyUrl: getActiveProxyUrl() || null,
+          dynamicHosts: listActiveDynamicCdnHosts(),
+        });
+      } catch (err) {
+        if (err?.code !== 'SIDECAR_UNAVAILABLE') throw err;
+        upstream = null;
+      }
+    }
+    if (!upstream) {
+      upstream = await safeFetch(target, { headers: reqHeaders });
+    }
+    if (res.destroyed || res.writableEnded || res.closed) {
+      await upstream.cancelBody();
+      return;
+    }
 
     const ct = upstream.headers.get('content-type') || '';
     if (BLOCKED_CONTENT_TYPES.test(ct)) {
       await upstream.cancelBody();
       return res.status(502).type('text/plain').send('disallowed upstream content-type');
+    }
+
+    if (upstream.isRewrittenM3u8) {
+      for (const discovered of upstream.discoveredUrls || []) {
+        registerDynamicCdnUrl(discovered, { referer, platform: plat });
+      }
+      const onCloseManifest = () => {
+        try { Promise.resolve(upstream.cancelBody()).catch(() => {}); } catch {}
+      };
+      res.on('close', onCloseManifest);
+      let buf;
+      try {
+        buf = await upstream.readBuffer(MAX_MANIFEST_BYTES);
+      } finally {
+        res.off('close', onCloseManifest);
+      }
+      if (res.writableEnded || res.destroyed) return;
+      res.status(upstream.status);
+      upstream.headers.forEach((v, k) => {
+        const lk = k.toLowerCase();
+        if (SAFE_RESPONSE_HEADERS.has(lk)) {
+          res.setHeader(lk, v);
+        }
+      });
+      res.setHeader('content-type', 'application/vnd.apple.mpegurl');
+      res.setHeader('cache-control', 'no-store');
+      return res.send(buf.toString('utf8'));
     }
 
     // Rewrite m3u8 manifests so segments also go through this proxy.

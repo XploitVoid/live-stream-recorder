@@ -3,9 +3,9 @@
 const { Router } = require('express');
 const { spawn } = require('child_process');
 const { resolveFfmpeg, isFfmpegAvailable } = require('../lib/ffmpeg');
-const { isAllowedProxyUrl, assertPublicDns, safeError, sanitizeQuality } = require('../lib/utils');
+const { isAllowedProxyUrl, assertPublicDns, safeError, sanitizeStderrTail, sanitizeQuality } = require('../lib/utils');
 const { getProxyAgent, getFfmpegProxyEnv } = require('../lib/proxy-config');
-const { getStealthMode, isPlatformStealth, assertStealthTransportAllowed } = require('../lib/stealth');
+const { getStealthMode, isPlatformStealth, getStealthHeaders, assertStealthTransportAllowed } = require('../lib/stealth');
 const {
   MAX_CONCURRENT_TRANSCODES,
   transcodeProcs,
@@ -16,43 +16,16 @@ const {
 } = require('../lib/transcode');
 const youtube = require('../lib/providers/youtube');
 const { startYouTubeAdaptivePump } = require('../lib/youtube-live-pump');
-const { resolveRefererForHost } = require('../lib/hls-proxy');
+const {
+  resolveRefererForHost,
+  resolveSafeRedirectUrl,
+  startSafeLocalHlsProxy,
+} = require('../lib/hls-proxy');
 
 const router = Router();
 const MAX_TRANSCODES_PER_IP = 3;
 const transcodeCountByIp = new Map();
 let pendingTranscodes = 0;
-
-async function resolveSafeTranscodeTarget(initialUrl) {
-  let cur = initialUrl;
-  if (getProxyAgent()) return cur;
-  for (let hop = 0; hop < 4; hop++) {
-    const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), 2000);
-    t.unref?.();
-    let res;
-    try {
-      res = await fetch(cur, { method: 'HEAD', redirect: 'manual', signal: ac.signal });
-      res.body?.cancel?.().catch(() => {});
-    } catch {
-      return cur;
-    } finally {
-      clearTimeout(t);
-    }
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get('location');
-      if (!loc) return cur;
-      let next;
-      try { next = new URL(loc, cur).toString(); } catch { throw new Error('invalid redirect URL'); }
-      if (!isAllowedProxyUrl(next)) throw new Error('redirect to disallowed host');
-      await assertPublicDns(new URL(next).hostname);
-      cur = next;
-      continue;
-    }
-    return cur;
-  }
-  throw new Error('too many redirects');
-}
 
 router.get('/api/transcode', async (req, res) => {
   const target = req.query.url;
@@ -78,9 +51,13 @@ router.get('/api/transcode', async (req, res) => {
   const proxyActive = Boolean(getProxyAgent());
   let safeTarget = target;
   let safeAudioTarget = '';
+  let targetIsHls = /\.m3u8(?:$|\?)/i.test(target);
+  let audioIsHls = typeof audioTarget === 'string' && Boolean(audioTarget) && /\.m3u8(?:$|\?)/i.test(audioTarget);
+  let stealthActive = false;
+  let plat = 'tiktok';
   try {
-    const plat = inferPlatformFromHost(target);
-    const stealthActive = getStealthMode() || isPlatformStealth(plat);
+    plat = inferPlatformFromHost(target);
+    stealthActive = getStealthMode() || isPlatformStealth(plat);
     assertStealthTransportAllowed(plat, {
       forceAnon: stealthActive,
       transport: allInputsPumped ? 'http' : 'ffmpeg',
@@ -88,14 +65,42 @@ router.get('/api/transcode', async (req, res) => {
     if (!proxyActive) {
       await assertPublicDns(new URL(target).hostname);
     }
-    safeTarget = isYtAdaptiveVideo ? target : await resolveSafeTranscodeTarget(target);
+    if (!isYtAdaptiveVideo) {
+      const targetHost = new URL(target).hostname.toLowerCase();
+      const probeHeaders = getStealthHeaders({
+        isAnon: stealthActive,
+        platform: plat,
+        scopeKey: targetHost,
+        referer: resolveRefererForHost(targetHost),
+      });
+      const resolved = await resolveSafeRedirectUrl(target, {
+        allowProxyListOnly: true,
+        headers: probeHeaders,
+      });
+      safeTarget = resolved.url;
+      targetIsHls = resolved.isHls;
+    }
     if (typeof audioTarget === 'string' && audioTarget) {
       if (!proxyActive) {
         await assertPublicDns(new URL(audioTarget).hostname);
       }
-      safeAudioTarget = isYtAdaptiveAudio
-        ? audioTarget
-        : await resolveSafeTranscodeTarget(audioTarget);
+      if (!isYtAdaptiveAudio) {
+        const audioHost = new URL(audioTarget).hostname.toLowerCase();
+        const audioProbeHeaders = getStealthHeaders({
+          isAnon: stealthActive,
+          platform: plat,
+          scopeKey: audioHost,
+          referer: resolveRefererForHost(audioHost),
+        });
+        const resolvedAudio = await resolveSafeRedirectUrl(audioTarget, {
+          allowProxyListOnly: true,
+          headers: audioProbeHeaders,
+        });
+        safeAudioTarget = resolvedAudio.url;
+        audioIsHls = resolvedAudio.isHls;
+      } else {
+        safeAudioTarget = audioTarget;
+      }
     }
   } catch (e) {
     return res.status(e?.status || 400).send(safeError(e));
@@ -110,6 +115,7 @@ router.get('/api/transcode', async (req, res) => {
 
   let proc;
   let adaptivePump = null;
+  const localHlsProxies = [];
   let cleaned = false;
   pendingTranscodes++;
   transcodeCountByIp.set(ip, ipActiveAfter + 1);
@@ -129,6 +135,10 @@ router.get('/api/transcode', async (req, res) => {
     if (adaptivePump) {
       try { adaptivePump.close(); } catch {}
       adaptivePump = null;
+    }
+    while (localHlsProxies.length > 0) {
+      const p = localHlsProxies.pop();
+      try { p.close(); } catch {}
     }
     if (counted) {
       counted = false;
@@ -185,18 +195,60 @@ router.get('/api/transcode', async (req, res) => {
         videoMime,
         audioMime,
         refreshUrls,
+        forceAnon: ytForceAnon,
       });
       if (res.destroyed || res.writableEnded) {
         cleanup();
         return;
       }
     }
-    const ffmpegTarget = (adaptivePump && adaptivePump.videoUrl) ? adaptivePump.videoUrl : safeTarget;
-    const ffmpegAudioTarget = (adaptivePump && adaptivePump.audioUrl) ? adaptivePump.audioUrl : safeAudioTarget;
-    const needsFfmpegProxy = !isYtAdaptiveVideo || (Boolean(safeAudioTarget) && !isYtAdaptiveAudio);
+    let ffmpegTarget = (adaptivePump && adaptivePump.videoUrl) ? adaptivePump.videoUrl : safeTarget;
+    let ffmpegAudioTarget = (adaptivePump && adaptivePump.audioUrl) ? adaptivePump.audioUrl : safeAudioTarget;
+    if (!isYtAdaptiveVideo && (targetIsHls || plat === 'ytdlp')) {
+      const hlsHeaders = getStealthHeaders({
+        isAnon: stealthActive,
+        platform: plat,
+        scopeKey: targetHost,
+        referer,
+      });
+      const localHls = await startSafeLocalHlsProxy({
+        url: safeTarget,
+        headers: hlsHeaders,
+        allowProxyListOnly: true,
+        platform: plat,
+        forceAnon: stealthActive,
+      });
+      localHlsProxies.push(localHls);
+      ffmpegTarget = localHls.manifestUrl;
+    }
+    if (safeAudioTarget && !isYtAdaptiveAudio && (audioIsHls || plat === 'ytdlp')) {
+      const audioHost = new URL(safeAudioTarget).hostname.toLowerCase();
+      const audioHlsHeaders = getStealthHeaders({
+        isAnon: stealthActive,
+        platform: plat,
+        scopeKey: audioHost,
+        referer: resolveRefererForHost(audioHost),
+      });
+      const localAudioHls = await startSafeLocalHlsProxy({
+        url: safeAudioTarget,
+        headers: audioHlsHeaders,
+        allowProxyListOnly: true,
+        platform: plat,
+        forceAnon: stealthActive,
+      });
+      localHlsProxies.push(localAudioHls);
+      ffmpegAudioTarget = localAudioHls.manifestUrl;
+    }
+    if (res.destroyed || res.writableEnded) {
+      cleanup();
+      return;
+    }
+    const hasExternalVideo = !/^http:\/\/127\.0\.0\.1:/i.test(String(ffmpegTarget || ''));
+    const hasExternalAudio = Boolean(ffmpegAudioTarget) && !/^http:\/\/127\.0\.0\.1:/i.test(String(ffmpegAudioTarget));
+    const needsFfmpegProxy = hasExternalVideo || hasExternalAudio;
     const proxyEnv = needsFfmpegProxy ? getFfmpegProxyEnv() : {};
     const spawnEnv = Object.keys(proxyEnv).length > 0 ? { ...process.env, ...proxyEnv } : { ...process.env };
-    if (adaptivePump && (!spawnEnv.no_proxy || !spawnEnv.no_proxy.includes('127.0.0.1'))) {
+    if ((adaptivePump || localHlsProxies.length > 0) && (!spawnEnv.no_proxy || !spawnEnv.no_proxy.includes('127.0.0.1'))) {
       const existing = String(spawnEnv.no_proxy || spawnEnv.NO_PROXY || '').trim();
       const parts = existing ? existing.split(',').map((s) => s.trim()).filter(Boolean) : [];
       for (const h of ['127.0.0.1', 'localhost', '::1']) {
@@ -229,7 +281,7 @@ router.get('/api/transcode', async (req, res) => {
           referer,
           platform: plat,
           ...(ffmpegAudioTarget ? { audioUrl: ffmpegAudioTarget } : {}),
-          useEnvProxy: needsFfmpegProxy,
+          disableRedirects: true,
         });
         const currentProc = spawn(ffmpegBin, args, {
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -277,15 +329,15 @@ router.get('/api/transcode', async (req, res) => {
             activeEncoder !== 'libx264'
           ) {
             const reason = isError ? (codeOrErr?.message || codeOrErr) : `exit ${codeOrErr}`;
-            console.warn(`[transcode] ${activeEncoder} failed (${reason}), falling back to libx264: ${stderrTail}`);
+            console.warn(`[transcode] ${activeEncoder} failed (${safeError(reason)}), falling back to libx264: ${sanitizeStderrTail(stderrTail, 500)}`);
             startFfmpeg('libx264', false);
             return;
           }
 
           if (isError) {
-            console.warn('[transcode] ffmpeg spawn error:', codeOrErr?.message || codeOrErr);
+            console.warn('[transcode] ffmpeg spawn error:', safeError(codeOrErr?.message || codeOrErr));
           } else if (!cleaned && codeOrErr !== 0 && codeOrErr !== null) {
-            console.warn('[transcode] ffmpeg exit', codeOrErr, stderrTail);
+            console.warn('[transcode] ffmpeg exit', codeOrErr, sanitizeStderrTail(stderrTail, 500));
           }
 
           cleanup();

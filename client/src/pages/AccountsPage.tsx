@@ -29,6 +29,7 @@ export function AccountsPage() {
   const [label, setLabel] = useState('')
   const [sessionId, setSessionId] = useState('')
   const [ttTargetIdc, setTtTargetIdc] = useState('')
+  const [cookieDomain, setCookieDomain] = useState('')
   const [savingAccount, setSavingAccount] = useState(false)
 
   const [stealthPending, setStealthPending] = useState(false)
@@ -230,6 +231,10 @@ export function AccountsPage() {
       toast.error(t('accEnterSession'))
       return
     }
+    if (accPlatform === 'ytdlp' && !cookieDomain.trim()) {
+      toast.error(t('accEnterCookieDomain'))
+      return
+    }
     setSavingAccount(true)
     try {
       await addAccount(
@@ -237,10 +242,12 @@ export function AccountsPage() {
         sessionId.trim(),
         accPlatform === 'tiktok' ? (ttTargetIdc.trim() || undefined) : undefined,
         accPlatform,
+        accPlatform === 'ytdlp' ? cookieDomain.trim() : undefined,
       )
       setLabel('')
       setSessionId('')
       setTtTargetIdc('')
+      setCookieDomain('')
       setAccPlatform('tiktok')
       await refresh()
       toast.success(t('accSaved'))
@@ -396,6 +403,8 @@ export function AccountsPage() {
         setSessionId={setSessionId}
         ttTargetIdc={ttTargetIdc}
         setTtTargetIdc={setTtTargetIdc}
+        cookieDomain={cookieDomain}
+        setCookieDomain={setCookieDomain}
         savingAccount={savingAccount}
         onSwitch={handleSwitch}
         onCheckAll={handleCheckAll}

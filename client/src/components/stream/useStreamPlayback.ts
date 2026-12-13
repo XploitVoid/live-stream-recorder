@@ -37,7 +37,7 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
     }
   }, [])
 
-  const playStream = useCallback((s: StreamData, qual: string, plat?: string, rId?: string | null) => {
+  const playStream = useCallback((s: StreamData, qual: string, plat?: string, rId?: string | null, loadedLibs?: { hls: boolean; flv: boolean }) => {
     const video = videoRef.current
     if (!video) return
     tearDown()
@@ -69,7 +69,7 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
       flvUrl = flvPick.url
       hlsUrl = s.hls || hlsPick.url
       cmafUrl = cmafPick.url
-      selectedKey = flvPick.key || (s.hls ? null : hlsPick.key) || cmafPick.key
+      selectedKey = flvUrl ? flvPick.key : hlsUrl ? (s.hls ? null : hlsPick.key) : cmafPick.key
       if (!flvUrl && !hlsUrl && !cmafUrl) {
         const hevcFlv = pickFromMap(s.hevc?.flv)
         const hevcHls = pickFromMap(s.hevc?.hls)
@@ -252,9 +252,7 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
           hasAudio: true,
           hasVideo: true,
         }, flvConfig)
-        p.attachMediaElement(video)
-        p.load()
-        tryPlayWithSound(() => p.play())
+        playersRef.current.push(p)
         p.on(flvLib.Events.ERROR, (_errType: unknown, _errDetail: unknown, info: unknown) => {
           if (cancelled || retryTimer !== null) return
           const code = (info as { code?: number } | undefined)?.code
@@ -282,7 +280,9 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
             abortAndTearDown,
           )
         })
-        playersRef.current.push(p)
+        p.attachMediaElement(video)
+        p.load()
+        tryPlayWithSound(() => p.play())
       }
 
       start(0)
@@ -302,8 +302,17 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
     }
 
     const needsSeparateHlsAudio = Boolean(separateAudioUrl)
+    const canFallbackNativeHls = Boolean(
+      hlsUrl &&
+      codec !== 'hevc' &&
+      !separateAudioUrl &&
+      video.canPlayType('application/vnd.apple.mpegurl'),
+    )
 
-    if (codec === 'hevc') {
+    if (loadedLibs && !loadedLibs.hls && !loadedLibs.flv && !canFallbackNativeHls) {
+      console.error('player libs failed to load')
+      setPlayerInfo('Player library failed to load')
+    } else if (codec === 'hevc') {
       const candidates = [flvUrl, hlsUrl, cmafUrl]
         .filter((u): u is string => !!u)
         .map((url) => ({ url, audioUrl: selectedAudioUrl }))
@@ -317,9 +326,9 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
     } else if (flvUrl && flvLib && flvLib.isSupported()) {
       const proxied = '/api/proxy?url=' + encodeURIComponent(flvUrl)
       const p = flvLib.createPlayer({ type: 'flv', url: proxied, isLive: true, cors: true }, flvConfig)
-      p.attachMediaElement(video); p.load(); tryPlayWithSound(() => p.play())
-      attachFlvErrorHandler(p)
       playersRef.current.push(p)
+      attachFlvErrorHandler(p)
+      p.attachMediaElement(video); p.load(); tryPlayWithSound(() => p.play())
       setPlayerInfo(`FLV (flv.js) · ${label} · via local proxy`)
     } else if (hlsUrl && needsSeparateHlsAudio && !hasDistinctHlsMaster) {
       attachTranscode(
@@ -331,7 +340,7 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
       const effectiveHlsUrl = needsSeparateHlsAudio && hasDistinctHlsMaster && s.hls ? s.hls : hlsUrl
       const proxied = '/api/proxy?url=' + encodeURIComponent(effectiveHlsUrl)
       const h = new hlsLib({ enableWorker: true, lowLatencyMode: false, backBufferLength: 30 })
-      h.loadSource(proxied); h.attachMedia(video)
+      playersRef.current.push(h)
       h.on(hlsLib.Events.MANIFEST_PARSED, () => {
         if (cancelled) return
         if (qual !== 'auto' && needsSeparateHlsAudio && Array.isArray(h.levels) && h.levels.length > 0) {
@@ -354,16 +363,14 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
         tryPlayWithSound(() => video.play())
       })
       attachHlsErrorHandler(h)
-      playersRef.current.push(h)
+      h.loadSource(proxied); h.attachMedia(video)
       setPlayerInfo(`HLS (hls.js) · ${label} · via local proxy`)
     } else if (hlsUrl && video.canPlayType('application/vnd.apple.mpegurl')) {
       const effectiveHlsUrl = needsSeparateHlsAudio && hasDistinctHlsMaster && s.hls ? s.hls : hlsUrl
-      video.src = '/api/proxy?url=' + encodeURIComponent(effectiveHlsUrl)
       nativeMetaHandler = () => {
         if (!cancelled) tryPlayWithSound(() => video.play())
       }
       video.addEventListener('loadedmetadata', nativeMetaHandler)
-      tryPlayWithSound(() => video.play())
       video.onerror = () => {
         scheduleRetry(
           () => { try { video.load(); tryPlayWithSound(() => video.play()) } catch { /* ignore */ } },
@@ -377,6 +384,8 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
           },
         )
       }
+      video.src = '/api/proxy?url=' + encodeURIComponent(effectiveHlsUrl)
+      tryPlayWithSound(() => video.play())
       setPlayerInfo(`HLS (native) · ${label} · via local proxy`)
     } else if (cmafUrl) {
       attachTranscode([{ url: cmafUrl, audioUrl: selectedAudioUrl }], 'DASH', `Transcode DASH → FLV · ${label}`)
@@ -401,10 +410,11 @@ export function useStreamPlayback({ streams, quality, platform, roomId }: UseStr
   useEffect(() => {
     let cancelled = false
     let cleanupStream: (() => void) | undefined
-    loadPlayers().then(() => {
+    loadPlayers().then(({ hls, flv }) => {
       if (cancelled) return
-      cleanupStream = playStream(streams, quality, platform, roomId)
+      cleanupStream = playStream(streams, quality, platform, roomId, { hls, flv })
     }).catch((e) => {
+      if (cancelled) return
       console.error('player libs failed to load:', e)
       setPlayerInfo('Player library failed to load')
     })

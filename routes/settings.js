@@ -7,7 +7,7 @@ const chat = require('../lib/chat');
 const { testNotifications } = require('../lib/notifications');
 const {
   getRecordingsDir,
-  getDiskStatus,
+  getDiskStatusAsync,
   enforceRetention,
   invalidateDirBytesCache,
   browseStorageDir,
@@ -24,14 +24,18 @@ const { safeError } = require('../lib/utils');
 
 const router = Router();
 
-router.get('/api/settings', (_req, res) => {
-  res.json({
-    settings: getPublicSettings(),
-    disk: getDiskStatus(),
-  });
+router.get('/api/settings', async (_req, res) => {
+  try {
+    res.json({
+      settings: getPublicSettings(),
+      disk: await getDiskStatusAsync(),
+    });
+  } catch (e) {
+    res.status(500).json({ error: safeError(e) });
+  }
 });
 
-router.post('/api/settings', (req, res) => {
+router.post('/api/settings', async (req, res) => {
   try {
     const body = req.body || {};
     const prevHadProxy = getPublicSettings().hasProxy;
@@ -51,10 +55,13 @@ router.post('/api/settings', (req, res) => {
       body.stealthPlatforms !== undefined ||
       body.stealthLevel !== undefined ||
       body.stealthRequireProxy !== undefined;
+    const proxyChanged = body.proxyUrl !== undefined;
     const ytdlpChanged = Object.keys(body).some((k) => k.startsWith('ytdlp'));
     const settings = updateSettings(body);
     if (stealthChanged) {
       stealth.syncFromSettings();
+    }
+    if (stealthChanged || proxyChanged || prevHadProxy !== settings.hasProxy) {
       try { chat.enforceStealth(); } catch {}
     }
     if (stealthChanged || ytdlpChanged || body.proxyUrl !== undefined || prevHadProxy !== settings.hasProxy) {
@@ -66,10 +73,10 @@ router.post('/api/settings', (req, res) => {
       invalidateRecordingsCache();
       recorderEvents.emit('recordings');
       setImmediate(() => {
-        try { db.syncAllRecordings({ force: true }); } catch {}
+        db.syncAllRecordingsAsync({ force: true }).catch(() => {});
       });
     }
-    res.json({ ok: true, settings, disk: getDiskStatus() });
+    res.json({ ok: true, settings, disk: await getDiskStatusAsync() });
   } catch (e) {
     res.status(400).json({ error: safeError(e), ...(e?.code ? { code: e.code } : {}) });
   }
@@ -90,11 +97,11 @@ router.post('/api/settings/test-webhook', async (_req, res) => {
   }
 });
 
-router.post('/api/storage/cleanup', (_req, res) => {
+router.post('/api/storage/cleanup', async (_req, res) => {
   try {
     const result = enforceRetention(activeFilePaths());
     if (result.deleted.length > 0) invalidateRecordingsCache();
-    res.json({ ok: true, ...result, disk: getDiskStatus() });
+    res.json({ ok: true, ...result, disk: await getDiskStatusAsync() });
   } catch (e) {
     res.status(500).json({ error: safeError(e) });
   }

@@ -146,7 +146,7 @@ function StreamCard({ stream, allKeys, now }: { stream: DashboardStream; allKeys
           >
             {formatDisplayHandle(plat, stream.username)}
           </a>
-          <PlatformBadge platform={plat} />
+          <PlatformBadge platform={plat} target={stream.username} />
           <span className="flex-1" />
           <span className={`w-2 h-2 rounded-full shrink-0 ${statusColor}`} title={statusTitle} aria-hidden="true" />
           <span className="sr-only">{statusTitle}</span>
@@ -242,7 +242,7 @@ function FilterChips({
           >
             <span className={`w-2 h-2 rounded-full ${color.bg}`} />
             {stream.platform && stream.platform !== 'tiktok' && (
-              <PlatformBadge platform={stream.platform} className="text-[11px] px-1 py-0" />
+              <PlatformBadge platform={stream.platform} target={stream.username} className="text-[11px] px-1 py-0" />
             )}
             {formatDisplayHandle(stream.platform, stream.username)}
           </button>
@@ -271,54 +271,72 @@ function UnifiedChatLine({ event, color }: { event: UnifiedChatEvent; color: Str
 
 export function DashboardPage() {
   const { t } = useI18n()
+  const tRef = useRef(t)
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [filter, setFilter] = useState<Set<string>>(new Set())
+  const [filter, setFilter] = useState<Set<string>>(() => new Set())
   const [now, setNow] = useState(() => Date.now())
   const [autoScroll, setAutoScroll] = useState(true)
   const feedRef = useRef<HTMLDivElement>(null)
   const nearBottomRef = useRef(true)
+  const mountedRef = useRef(true)
+  const reqSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const loadSnapshot = useCallback(async () => {
-    const snap = await getChatDashboard<DashboardData>()
-    setData(snap)
-    setLoadError(null)
-    setNow(Date.now())
+    const seq = ++reqSeqRef.current
+    try {
+      const snap = await getChatDashboard<DashboardData>()
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      setData(snap)
+      setLoadError(null)
+      setNow(Date.now())
+    } catch (e) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
+      setLoadError(e instanceof Error ? e.message : tRef.current('loadFailed'))
+    } finally {
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
+    }
   }, [])
 
   const handleRetry = useCallback(async () => {
     setLoading(true)
-    try {
-      await loadSnapshot()
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : t('loadFailed'))
-    } finally {
-      setLoading(false)
-    }
-  }, [loadSnapshot, t])
+    await loadSnapshot()
+  }, [loadSnapshot])
 
   useEffect(() => {
     let active = true
+    const seq = ++reqSeqRef.current
     getChatDashboard<DashboardData>()
       .then((snap) => {
-        if (!active) return
+        if (!active || !mountedRef.current || seq !== reqSeqRef.current) return
         setData(snap)
         setLoadError(null)
         setNow(Date.now())
       })
       .catch((e) => {
-        if (!active) return
-        setLoadError(e instanceof Error ? e.message : t('loadFailed'))
+        if (!active || !mountedRef.current || seq !== reqSeqRef.current) return
+        setLoadError(e instanceof Error ? e.message : tRef.current('loadFailed'))
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (active && mountedRef.current && seq === reqSeqRef.current) setLoading(false)
       })
     return () => { active = false }
-  }, [t])
+  }, [])
 
   const sseHandlers = useMemo(() => ({
     dashboard: (json: unknown) => {
+      reqSeqRef.current++
       setData(json as DashboardData)
       setLoadError(null)
       setNow(Date.now())

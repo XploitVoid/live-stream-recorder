@@ -31,6 +31,7 @@ router.get('/api/accounts', (_req, res) => {
     platform: a.platform || 'tiktok',
     hasSession: !!a.sessionId,
     sessionPreview: maskSession(a.sessionId),
+    ...(a.cookieDomain ? { cookieDomain: a.cookieDomain } : {}),
     health: accounts.getAccountHealth(a.id),
   }));
   const active = accounts.getActive();
@@ -59,13 +60,14 @@ router.get('/api/accounts', (_req, res) => {
 
 // Add a new account
 router.post('/api/accounts', (req, res) => {
-  const { label, sessionId, ttTargetIdc, platform } = req.body || {};
+  const { label, sessionId, ttTargetIdc, platform, cookieDomain } = req.body || {};
   const rawPlat = platform === undefined || platform === null || platform === ''
     ? 'tiktok'
     : accounts.resolveAccountPlatform(platform);
   if (!rawPlat) {
     return res.status(400).json({ error: 'unsupported account platform' });
   }
+  let cleanCookieDomain = '';
   if (rawPlat === 'tiktok') {
     if (typeof sessionId !== 'string' || sessionId.length < 16 || sessionId.length > 256) {
       return res.status(400).json({ error: 'sessionId must be a string between 16 and 256 chars' });
@@ -80,11 +82,20 @@ router.post('/api/accounts', (req, res) => {
     if (typeof sessionId !== 'string' || sessionId.trim().length < 8 || sessionId.length > 8192 || /[\x00-\x1f\x7f]/.test(sessionId)) {
       return res.status(400).json({ error: 'token/cookie must be between 8 and 8192 valid characters' });
     }
+    if (rawPlat === 'ytdlp') {
+      if (typeof cookieDomain !== 'string' || !cookieDomain.trim()) {
+        return res.status(400).json({ error: 'cookieDomain is required for yt-dlp accounts (e.g. x.com, douyu.com)' });
+      }
+      cleanCookieDomain = accounts.sanitizeCookieDomain(cookieDomain);
+      if (!cleanCookieDomain) {
+        return res.status(400).json({ error: 'cookieDomain must be a valid public domain (e.g. x.com, douyu.com)' });
+      }
+    }
   }
   const safeLabel = stripControlChars(label, 64);
   try {
-    const account = accounts.add(safeLabel, sessionId.trim(), ttTargetIdc || '', rawPlat);
-    res.json({ ok: true, id: account.id, label: account.label, platform: account.platform });
+    const account = accounts.add(safeLabel, sessionId.trim(), ttTargetIdc || '', rawPlat, cleanCookieDomain);
+    res.json({ ok: true, id: account.id, label: account.label, platform: account.platform, ...(account.cookieDomain ? { cookieDomain: account.cookieDomain } : {}) });
   } catch (e) {
     res.status(500).json({ error: safeError(e) });
   }

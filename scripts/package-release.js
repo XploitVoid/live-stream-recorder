@@ -9,17 +9,19 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Readable } = require('stream');
-const { finished } = require('stream/promises');
+const { finished, pipeline } = require('stream/promises');
 const zlib = require('zlib');
 
 const { extractChangelogSection, buildReleaseNotes } = require('./extract-release-notes');
 const { installYtDlp, fetchYtDlpReleaseMetadata, getTargetAsset: getYtDlpTargetAsset } = require('./install-ytdlp');
+const { RELEASE_NATIVE_SPECS } = require('../lib/native/targets');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_REPO = 'XploitVoid/live-stream-recorder';
 const DEFAULT_REPO_URL = `https://github.com/${DEFAULT_REPO}`;
 const DEFAULT_NODE_VERSION = 'v22.23.5';
 const PORTABLE_MAGIC = 'TLRPACK1';
+const PORTABLE_MAGIC_V2 = 'TLRPACK2';
 const PORTABLE_TRAILER_BYTES = 56;
 
 const FORBIDDEN_RELEASE_FILES = new Set([
@@ -101,6 +103,8 @@ function isUnixExecutablePath(relPosixPath) {
   if (p === 'runtime/bin/node') return true;
   if (p === 'start.sh' || p === 'Start TikTok LIVE Recorder.command') return true;
   if (p === 'app/bin/yt-dlp') return true;
+  if (p === 'app/native/tlr-stream-proxy/tlr-stream-proxy') return true;
+  if (p === 'app/native/tlr-launcher/tlr-launcher') return true;
   if (p === 'app/node_modules/ffmpeg-static/ffmpeg') return true;
   if (/^app\/node_modules\/ffprobe-static\/bin\/[^/]+\/[^/]+\/ffprobe$/.test(p)) return true;
   return false;
@@ -311,7 +315,7 @@ async function ensureNodeBinary(targetSpec, nodeVersion) {
       throw new Error(`HTTP ${res.status} downloading ${url}`);
     }
     const out = fs.createWriteStream(tmpArchive);
-    await finished(Readable.fromWeb(res.body).pipe(out));
+    await pipeline(Readable.fromWeb(res.body), out);
 
     const actualSha = sha256File(tmpArchive);
     if (actualSha !== expectedSha) {
@@ -474,6 +478,72 @@ function stageAndVerifyYtDlpBinary(stagingApp, targetSpec, ytdlpInfo) {
   return destBin;
 }
 
+function stageOptionalNativeBinaries(stagingApp, targetSpec, { nativeDir = '', rootDir = ROOT_DIR } = {}) {
+  const nativeSpec = RELEASE_NATIVE_SPECS[targetSpec.name];
+  if (!nativeSpec) return { staged: [], missing: [] };
+
+  const isHostTarget = targetSpec.name === getTargetName();
+  const entries = [
+    {
+      label: nativeSpec.coreAddonName,
+      relDst: path.join('native', 'tlr-core', nativeSpec.coreAddonName),
+      isExec: false,
+      candidates: nativeDir
+        ? [
+            path.join(nativeDir, targetSpec.name, nativeSpec.coreAddonName),
+            path.join(nativeDir, nativeSpec.coreAddonName),
+          ]
+        : [path.join(rootDir, 'native', 'tlr-core', nativeSpec.coreAddonName)],
+    },
+    {
+      label: nativeSpec.streamProxyBin,
+      relDst: path.join('native', 'tlr-stream-proxy', nativeSpec.streamProxyBin),
+      isExec: !targetSpec.isWindows,
+      candidates: nativeDir
+        ? [
+            path.join(nativeDir, targetSpec.name, nativeSpec.streamProxyBin),
+            path.join(nativeDir, nativeSpec.streamProxyBin),
+          ]
+        : (isHostTarget
+            ? [path.join(rootDir, 'native', 'tlr-stream-proxy', nativeSpec.streamProxyBin)]
+            : []),
+    },
+    {
+      label: nativeSpec.launcherBin,
+      relDst: path.join('native', 'tlr-launcher', nativeSpec.launcherBin),
+      isExec: !targetSpec.isWindows,
+      candidates: nativeDir
+        ? [
+            path.join(nativeDir, targetSpec.name, nativeSpec.launcherBin),
+            path.join(nativeDir, nativeSpec.launcherBin),
+          ]
+        : (isHostTarget
+            ? [path.join(rootDir, 'native', 'tlr-launcher', nativeSpec.launcherBin)]
+            : []),
+    },
+  ];
+
+  const staged = [];
+  const missing = [];
+  for (const item of entries) {
+    const src = item.candidates.find((c) => {
+      try { return fs.existsSync(c) && fs.statSync(c).isFile(); } catch { return false; }
+    });
+    if (!src) {
+      missing.push(item.label);
+      continue;
+    }
+    const dst = path.join(stagingApp, item.relDst);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+    if (item.isExec && process.platform !== 'win32') {
+      fs.chmodSync(dst, 0o755);
+    }
+    staged.push(item.relDst.replace(/\\/g, '/'));
+  }
+  return { staged, missing };
+}
+
 function buildPaxRecord(key, value) {
   const body = ` ${key}=${value}\n`;
   let len = Buffer.byteLength(body, 'utf8') + 1;
@@ -524,77 +594,12 @@ async function writeChunk(stream, chunk) {
   }
 }
 
-async function createUnixTarGz(stagingParent, bundleDirName, outTarGz, isExecutableRelPath = isUnixExecutablePath) {
-  const rootPath = path.join(stagingParent, bundleDirName);
-  const entries = [];
-
-  function walk(absDir, relSubPath) {
-    const dirRelTar = relSubPath ? `${bundleDirName}/${relSubPath}` : bundleDirName;
-    const dirStat = fs.statSync(absDir);
-    entries.push({
-      tarName: `${dirRelTar}/`,
-      absPath: absDir,
-      isDir: true,
-      mode: 0o755,
-      size: 0,
-      mtimeSec: Math.floor(dirStat.mtimeMs / 1000),
-    });
-
-    const children = fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const child of children) {
-      const childAbs = path.join(absDir, child.name);
-      const childRelSub = relSubPath ? `${relSubPath}/${child.name}` : child.name;
-      if (child.isSymbolicLink()) {
-        const rawTarget = fs.readlinkSync(childAbs);
-        if (path.isAbsolute(rawTarget)) {
-          throw new Error(`Refusing absolute symlink in release staging: ${childAbs} -> ${rawTarget}`);
-        }
-        const resolvedTarget = path.resolve(absDir, rawTarget);
-        const relToRoot = path.relative(rootPath, resolvedTarget);
-        if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
-          throw new Error(`Refusing escaping symlink in release staging: ${childAbs} -> ${rawTarget}`);
-        }
-        const st = fs.lstatSync(childAbs);
-        entries.push({
-          tarName: `${bundleDirName}/${childRelSub}`,
-          absPath: childAbs,
-          isDir: false,
-          isSymlink: true,
-          linkname: rawTarget.replace(/\\/g, '/'),
-          mode: 0o777,
-          size: 0,
-          mtimeSec: Math.floor(st.mtimeMs / 1000),
-        });
-      } else if (child.isDirectory()) {
-        walk(childAbs, childRelSub);
-      } else if (child.isFile()) {
-        const st = fs.statSync(childAbs);
-        entries.push({
-          tarName: `${bundleDirName}/${childRelSub}`,
-          absPath: childAbs,
-          isDir: false,
-          isSymlink: false,
-          linkname: '',
-          mode: isExecutableRelPath(childRelSub) ? 0o755 : 0o644,
-          size: st.size,
-          mtimeSec: Math.floor(st.mtimeMs / 1000),
-        });
-      }
-    }
-  }
-
-  walk(rootPath, '');
-
-  fs.mkdirSync(path.dirname(outTarGz), { recursive: true });
-  fs.rmSync(outTarGz, { force: true });
-
-  const gzip = zlib.createGzip({ level: 6 });
-  const out = fs.createWriteStream(outTarGz);
-  const donePromise = Promise.all([finished(gzip), finished(out)]);
+async function streamTarEntries(compressStream, outStream, entries) {
+  const donePromise = Promise.all([finished(compressStream), finished(outStream)]);
   donePromise.catch(() => {});
-  gzip.on('error', () => {});
-  out.on('error', () => {});
-  gzip.pipe(out);
+  compressStream.on('error', () => {});
+  outStream.on('error', () => {});
+  compressStream.pipe(outStream);
 
   try {
     const readBuf = Buffer.allocUnsafe(64 * 1024);
@@ -617,10 +622,10 @@ async function createUnixTarGz(stagingParent, bundleDirName, outTarGz, isExecuta
           mtimeSec: entry.mtimeSec,
           typeflag: 'x',
         });
-        await writeChunk(gzip, paxHdr);
-        await writeChunk(gzip, paxData);
+        await writeChunk(compressStream, paxHdr);
+        await writeChunk(compressStream, paxData);
         const paxPad = (512 - (paxData.length % 512)) % 512;
-        if (paxPad > 0) await writeChunk(gzip, Buffer.alloc(paxPad, 0));
+        if (paxPad > 0) await writeChunk(compressStream, Buffer.alloc(paxPad, 0));
       }
 
       const headerName = nameNeedsPax ? toSafeAsciiFallback(entry.tarName, 99) : entry.tarName;
@@ -635,33 +640,135 @@ async function createUnixTarGz(stagingParent, bundleDirName, outTarGz, isExecuta
         typeflag: entry.isDir ? '5' : entry.isSymlink ? '2' : '0',
         linkname: headerLink,
       });
-      await writeChunk(gzip, hdr);
+      await writeChunk(compressStream, hdr);
 
       if (!entry.isDir && !entry.isSymlink && entry.size > 0) {
         const fd = fs.openSync(entry.absPath, 'r');
         try {
           let bytesRead = 0;
           while ((bytesRead = fs.readSync(fd, readBuf, 0, readBuf.length, null)) > 0) {
-            await writeChunk(gzip, Buffer.from(readBuf.subarray(0, bytesRead)));
+            await writeChunk(compressStream, Buffer.from(readBuf.subarray(0, bytesRead)));
           }
         } finally {
           fs.closeSync(fd);
         }
         const pad = (512 - (entry.size % 512)) % 512;
-        if (pad > 0) await writeChunk(gzip, Buffer.alloc(pad, 0));
+        if (pad > 0) await writeChunk(compressStream, Buffer.alloc(pad, 0));
       }
     }
 
-    await writeChunk(gzip, Buffer.alloc(1024, 0));
-    gzip.end();
+    await writeChunk(compressStream, Buffer.alloc(1024, 0));
+    compressStream.end();
     await donePromise;
   } catch (err) {
-    gzip.destroy(err);
-    out.destroy(err);
+    compressStream.destroy(err);
+    outStream.destroy(err);
     throw err;
   }
+}
 
+function collectTarEntries(rootPath, { prefix = '', isExecutableRelPath = isUnixExecutablePath, includeRoot = false } = {}) {
+  const entries = [];
+  function walk(absDir, relSubPath) {
+    if (relSubPath || includeRoot) {
+      const dirRelTar = relSubPath ? (prefix ? `${prefix}/${relSubPath}` : relSubPath) : prefix;
+      const dirStat = fs.statSync(absDir);
+      entries.push({
+        tarName: `${dirRelTar}/`,
+        absPath: absDir,
+        isDir: true,
+        mode: 0o755,
+        size: 0,
+        mtimeSec: Math.floor(dirStat.mtimeMs / 1000),
+      });
+    }
+
+    const children = fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const child of children) {
+      const childAbs = path.join(absDir, child.name);
+      const childRelSub = relSubPath ? `${relSubPath}/${child.name}` : child.name;
+      const tarPath = prefix ? `${prefix}/${childRelSub}` : childRelSub;
+      if (child.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(childAbs);
+        if (path.isAbsolute(rawTarget)) {
+          throw new Error(`Refusing absolute symlink in release staging: ${childAbs} -> ${rawTarget}`);
+        }
+        const resolvedTarget = path.resolve(absDir, rawTarget);
+        const relToRoot = path.relative(rootPath, resolvedTarget);
+        if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
+          throw new Error(`Refusing escaping symlink in release staging: ${childAbs} -> ${rawTarget}`);
+        }
+        const st = fs.lstatSync(childAbs);
+        entries.push({
+          tarName: tarPath,
+          absPath: childAbs,
+          isDir: false,
+          isSymlink: true,
+          linkname: rawTarget.replace(/\\/g, '/'),
+          mode: 0o777,
+          size: 0,
+          mtimeSec: Math.floor(st.mtimeMs / 1000),
+        });
+      } else if (child.isDirectory()) {
+        walk(childAbs, childRelSub);
+      } else if (child.isFile()) {
+        const st = fs.statSync(childAbs);
+        entries.push({
+          tarName: tarPath,
+          absPath: childAbs,
+          isDir: false,
+          isSymlink: false,
+          linkname: '',
+          mode: isExecutableRelPath(childRelSub) ? 0o755 : 0o644,
+          size: st.size,
+          mtimeSec: Math.floor(st.mtimeMs / 1000),
+        });
+      }
+    }
+  }
+  walk(rootPath, '');
+  return entries;
+}
+
+async function createUnixTarGz(stagingParent, bundleDirName, outTarGz, isExecutableRelPath = isUnixExecutablePath) {
+  const rootPath = path.join(stagingParent, bundleDirName);
+  const entries = collectTarEntries(rootPath, { prefix: bundleDirName, isExecutableRelPath, includeRoot: true });
+  fs.mkdirSync(path.dirname(outTarGz), { recursive: true });
+  fs.rmSync(outTarGz, { force: true });
+  const gzip = zlib.createGzip({ level: 6 });
+  const out = fs.createWriteStream(outTarGz);
+  await streamTarEntries(gzip, out, entries);
   return outTarGz;
+}
+
+async function createTarZstdFromDir(stagingRoot, outTarZst, { level = 9 } = {}) {
+  if (typeof zlib.createZstdCompress !== 'function') {
+    throw new Error('Node.js zlib.createZstdCompress is not available in this runtime');
+  }
+  const entries = collectTarEntries(stagingRoot, { prefix: '', isExecutableRelPath: () => false, includeRoot: false });
+  fs.mkdirSync(path.dirname(outTarZst), { recursive: true });
+  fs.rmSync(outTarZst, { force: true });
+  const zstd = zlib.createZstdCompress({
+    params: { [zlib.constants.ZSTD_c_compressionLevel]: level },
+  });
+  const out = fs.createWriteStream(outTarZst);
+  await streamTarEntries(zstd, out, entries);
+  return outTarZst;
+}
+
+function findRustPortableStub({ nativeDir = '', rootDir = ROOT_DIR } = {}) {
+  const candidates = nativeDir
+    ? [
+        path.join(nativeDir, 'windows-x64', 'tlr-launcher.exe'),
+        path.join(nativeDir, 'tlr-launcher.exe'),
+      ]
+    : [path.join(rootDir, 'native', 'tlr-launcher', 'tlr-launcher.exe')];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+    } catch {}
+  }
+  return null;
 }
 
 function createZipFromDir(stagingRoot, outZip) {
@@ -784,13 +891,15 @@ async function copyFileToStreamAndHash(srcPath, outStream, hash) {
   }
 }
 
-async function packPortableExe({ stubExePath, payloadZipPath, outExePath }) {
+async function packPortableExe({ stubExePath, payloadZipPath, payloadPath, format = 'zip', outExePath }) {
+  const srcPayload = payloadPath || payloadZipPath;
   const payloadOffset = fs.statSync(stubExePath).size;
-  const payloadLength = fs.statSync(payloadZipPath).size;
+  const payloadLength = fs.statSync(srcPayload).size;
   if (payloadOffset <= 0 || payloadLength <= 0) {
-    throw new Error('Stub EXE and payload ZIP must both be non-empty');
+    throw new Error('Stub EXE and payload archive must both be non-empty');
   }
 
+  const magic = format === 'tar.zst' ? PORTABLE_MAGIC_V2 : PORTABLE_MAGIC;
   fs.mkdirSync(path.dirname(outExePath), { recursive: true });
   fs.rmSync(outExePath, { force: true });
 
@@ -801,14 +910,14 @@ async function packPortableExe({ stubExePath, payloadZipPath, outExePath }) {
 
   try {
     await copyFileToStreamAndHash(stubExePath, outStream, null);
-    await copyFileToStreamAndHash(payloadZipPath, outStream, hash);
+    await copyFileToStreamAndHash(srcPayload, outStream, hash);
 
     const digest = hash.digest();
     const trailer = Buffer.alloc(PORTABLE_TRAILER_BYTES);
     trailer.writeBigInt64LE(BigInt(payloadOffset), 0);
     trailer.writeBigInt64LE(BigInt(payloadLength), 8);
     digest.copy(trailer, 16);
-    trailer.write(PORTABLE_MAGIC, 48, 8, 'ascii');
+    trailer.write(magic, 48, 8, 'ascii');
 
     await writeChunk(outStream, trailer);
     outStream.end();
@@ -818,6 +927,8 @@ async function packPortableExe({ stubExePath, payloadZipPath, outExePath }) {
       payloadOffset,
       payloadLength,
       payloadSha256: digest.toString('hex'),
+      format,
+      magic,
     };
   } catch (err) {
     outStream.destroy(err);
@@ -826,7 +937,7 @@ async function packPortableExe({ stubExePath, payloadZipPath, outExePath }) {
   }
 }
 
-async function createArchive({ stagingParent, bundleDirName, outDir, version, targetSpec, portableZip = false }) {
+async function createArchive({ stagingParent, bundleDirName, outDir, version, targetSpec, portableZip = false, stubMode = 'auto', nativeDir = '' }) {
   const artifactsDir = path.join(outDir, 'artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
 
@@ -834,30 +945,66 @@ async function createArchive({ stagingParent, bundleDirName, outDir, version, ta
     const stagingRoot = path.join(stagingParent, bundleDirName);
     const outZip = path.join(artifactsDir, `tiktok-live-recorder-v${version}-${targetSpec.name}-portable.zip`);
     const outPortableExe = path.join(artifactsDir, `tiktok-live-recorder-v${version}-${targetSpec.name}-portable.exe`);
-    const cscPath = !portableZip && process.platform === 'win32' ? findCscPath() : null;
 
-    if (!portableZip && cscPath) {
-      const tmpPayloadZip = path.join(stagingParent, `${bundleDirName}-payload.zip`);
-      const tmpStubExe = path.join(stagingParent, `${bundleDirName}-stub.exe`);
-      try {
-        console.log('[package] Building single-file Windows Portable (.exe)...');
-        createZipFromDir(stagingRoot, tmpPayloadZip);
-        compilePortableStub({ outStubExe: tmpStubExe, version, cscPath });
-        await packPortableExe({
-          stubExePath: tmpStubExe,
-          payloadZipPath: tmpPayloadZip,
-          outExePath: outPortableExe,
-        });
-        fs.rmSync(outZip, { force: true });
-        return outPortableExe;
-      } finally {
-        fs.rmSync(tmpPayloadZip, { force: true });
-        fs.rmSync(tmpStubExe, { force: true });
+    if (!portableZip) {
+      const rustStub = (stubMode === 'auto' || stubMode === 'rust') ? findRustPortableStub({ nativeDir }) : null;
+      const cscPath = (stubMode === 'cs' || (stubMode === 'auto' && !rustStub)) && process.platform === 'win32'
+        ? findCscPath()
+        : null;
+
+      if (stubMode === 'rust' && !rustStub) {
+        throw new Error('Rust portable stub (tlr-launcher.exe) not found for --stub rust');
       }
-    }
+      if (stubMode === 'cs' && !cscPath) {
+        throw new Error('csc.exe (.NET Framework 4.x compiler) not found for --stub cs');
+      }
 
-    if (!portableZip && process.platform === 'win32') {
-      console.log('[package] csc.exe not found; falling back to portable .zip archive.');
+      if (rustStub) {
+        const useZstd = typeof zlib.createZstdCompress === 'function';
+        const fmt = useZstd ? 'tar.zst' : 'zip';
+        const tmpPayload = path.join(stagingParent, `${bundleDirName}-payload.${useZstd ? 'tar.zst' : 'zip'}`);
+        try {
+          console.log(`[package] Building single-file Windows Portable (.exe) with Rust stub (${fmt})...`);
+          if (useZstd) {
+            await createTarZstdFromDir(stagingRoot, tmpPayload);
+          } else {
+            createZipFromDir(stagingRoot, tmpPayload);
+          }
+          await packPortableExe({
+            stubExePath: rustStub,
+            payloadPath: tmpPayload,
+            format: fmt,
+            outExePath: outPortableExe,
+          });
+          fs.rmSync(outZip, { force: true });
+          return outPortableExe;
+        } finally {
+          fs.rmSync(tmpPayload, { force: true });
+        }
+      }
+
+      if (cscPath) {
+        const tmpPayloadZip = path.join(stagingParent, `${bundleDirName}-payload.zip`);
+        const tmpStubExe = path.join(stagingParent, `${bundleDirName}-stub.exe`);
+        try {
+          console.log('[package] Building single-file Windows Portable (.exe) with C# stub (zip)...');
+          createZipFromDir(stagingRoot, tmpPayloadZip);
+          compilePortableStub({ outStubExe: tmpStubExe, version, cscPath });
+          await packPortableExe({
+            stubExePath: tmpStubExe,
+            payloadPath: tmpPayloadZip,
+            format: 'zip',
+            outExePath: outPortableExe,
+          });
+          fs.rmSync(outZip, { force: true });
+          return outPortableExe;
+        } finally {
+          fs.rmSync(tmpPayloadZip, { force: true });
+          fs.rmSync(tmpStubExe, { force: true });
+        }
+      }
+
+      console.log('[package] Neither Rust stub nor csc.exe found; falling back to portable .zip archive.');
     }
     return createZipFromDir(stagingRoot, outZip);
   }
@@ -937,7 +1084,10 @@ function parseArgs(argv) {
     noArchive: false,
     noInstaller: false,
     portableZip: false,
+    stub: 'auto',
     skipYtDlp: false,
+    nativeDir: '',
+    skipNative: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -964,8 +1114,18 @@ function parseArgs(argv) {
       opts.noInstaller = true;
     } else if (arg === '--portable-zip') {
       opts.portableZip = true;
+    } else if (arg === '--stub') {
+      const val = requireArgValue(argv, ++i, arg).toLowerCase();
+      if (!['auto', 'rust', 'cs'].includes(val)) {
+        throw new Error(`Invalid --stub value: "${val}" (expected auto, rust, or cs)`);
+      }
+      opts.stub = val;
     } else if (arg === '--no-ytdlp') {
       opts.skipYtDlp = true;
+    } else if (arg === '--native-dir') {
+      opts.nativeDir = path.resolve(ROOT_DIR, requireArgValue(argv, ++i, arg));
+    } else if (arg === '--skip-native') {
+      opts.skipNative = true;
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -1008,9 +1168,6 @@ async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}
   const filesToCopy = [
     'server.js',
     'launcher.js',
-    'check.js',
-    'get-stream.js',
-    'record.js',
     'package.json',
     'package-lock.json',
     '.env.example',
@@ -1039,7 +1196,7 @@ async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}
     fs.copyFileSync(ytdlpPluginsReadmeSrc, path.join(pluginsDstDir, 'README.md'));
   }
 
-  const dirsToCopy = ['lib', 'routes', path.join('client', 'dist')];
+  const dirsToCopy = ['cli', 'lib', 'routes', path.join('client', 'dist')];
   for (const rel of dirsToCopy) {
     const src = path.join(ROOT_DIR, rel);
     const dst = path.join(stagingApp, rel);
@@ -1066,6 +1223,12 @@ async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}
     const ytdlpInfo = await ensureYtDlpBinary(targetSpec, sharedState);
     stageAndVerifyYtDlpBinary(stagingApp, targetSpec, ytdlpInfo);
   }
+  if (!opts.skipNative) {
+    const nativeRes = stageOptionalNativeBinaries(stagingApp, targetSpec, { nativeDir: opts.nativeDir });
+    if (nativeRes.staged.length > 0) {
+      console.log(`[package] (${target}) Staged native artifacts: ${nativeRes.staged.join(', ')}`);
+    }
+  }
   assertNoSecretsInDir(stagingRoot);
 
   if (targetSpec.isWindows) {
@@ -1076,7 +1239,11 @@ async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}
         'setlocal',
         'title TikTok LIVE Recorder',
         'cd /d "%~dp0app"',
-        '"%~dp0runtime\\node.exe" --max-http-header-size=65536 "%~dp0app\\launcher.js" %*',
+        'if not "%TLR_DISABLE_NATIVE%"=="1" if exist "%~dp0app\\native\\tlr-launcher\\tlr-launcher.exe" (',
+        '  "%~dp0app\\native\\tlr-launcher\\tlr-launcher.exe" --app-dir "%~dp0app" --node "%~dp0runtime\\node.exe" %*',
+        ') else (',
+        '  "%~dp0runtime\\node.exe" --max-http-header-size=65536 "%~dp0app\\launcher.js" %*',
+        ')',
         'if errorlevel 1 (',
         '  echo.',
         '  echo TikTok LIVE Recorder exited with an error.',
@@ -1102,6 +1269,9 @@ async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}
       'set -euo pipefail',
       'DIR="$(cd "$(dirname "$0")" && pwd)"',
       'cd "$DIR/app"',
+      'if [ "${TLR_DISABLE_NATIVE:-0}" != "1" ] && [ -x "$DIR/app/native/tlr-launcher/tlr-launcher" ]; then',
+      '  exec "$DIR/app/native/tlr-launcher/tlr-launcher" --app-dir "$DIR/app" --node "$DIR/runtime/bin/node" "$@"',
+      'fi',
       'exec "$DIR/runtime/bin/node" --max-http-header-size=65536 "$DIR/app/launcher.js" "$@"',
       '',
     ].join('\n');
@@ -1151,6 +1321,8 @@ async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}
       version,
       targetSpec,
       portableZip: opts.portableZip,
+      stubMode: opts.stub,
+      nativeDir: opts.nativeDir,
     });
     if (targetSpec.isWindows && !opts.noInstaller) {
       installerPath = buildWindowsInstaller({ stagingRoot, artifactsDir, version });
@@ -1245,6 +1417,7 @@ module.exports = {
   TARGETS,
   FORBIDDEN_RELEASE_FILES,
   PORTABLE_MAGIC,
+  PORTABLE_MAGIC_V2,
   PORTABLE_TRAILER_BYTES,
   normalizeVersion,
   normalizeNodeVersion,
@@ -1256,9 +1429,12 @@ module.exports = {
   sha256File,
   generateChecksumsAndSource,
   createUnixTarGz,
+  createTarZstdFromDir,
   findCscPath,
+  findRustPortableStub,
   compilePortableStub,
   packPortableExe,
   ensureYtDlpBinary,
   stageAndVerifyYtDlpBinary,
+  stageOptionalNativeBinaries,
 };

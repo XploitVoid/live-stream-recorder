@@ -1,6 +1,6 @@
 {
   "name": "tiktok-live-recorder",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "type": "commonjs",
   "engines": {
@@ -30,9 +30,9 @@
     "url": "https://github.com/XploitVoid/live-stream-recorder/issues"
   },
   "scripts": {
-    "check": "node check.js",
-    "stream": "node get-stream.js",
-    "record": "node record.js",
+    "check": "node cli/check.js",
+    "stream": "node cli/get-stream.js",
+    "record": "node cli/record.js",
     "web": "node --max-http-header-size=65536 server.js",
     "start": "node --max-http-header-size=65536 server.js",
     "app": "node --max-http-header-size=65536 launcher.js",
@@ -44,6 +44,11 @@
     "package:all": "node scripts/package-release.js --target all",
     "package:checksums": "node scripts/package-release.js --generate-checksums release-dist/artifacts",
     "setup:ytdlp": "node scripts/install-ytdlp.js",
+    "build:native": "node scripts/build-native.js",
+    "bench:events": "node scripts/bench-events.js",
+    "bench:phase2": "node scripts/bench-phase2.js",
+    "bench:phase3": "node scripts/bench-phase3.js",
+    "bench:phase4": "node scripts/bench-phase4.js",
     "test": "node --test --test-concurrency=1 test/*.test.js"
   },
   "dependencies": {

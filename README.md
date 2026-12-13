@@ -58,7 +58,7 @@ Under the hood, it runs locally with [`ffmpeg`](https://ffmpeg.org/), built-in S
 ## What it does
 
 ### The Web UI (`http://localhost:3000`)
-- **Bilingual Studio (Thai / English):** Dedicated views for **Home** (`/`), **Multi-View Grid** (`/grid`), **Replay & Smart Highlights v2** (`/replay`), **Operations Dashboard** (`/dashboard`), **Supported Platforms Directory** (`/platforms`), **Multi-Account & Stealth v2** (`/accounts`), and **Settings** (`/settings`).
+- **Multilingual Studio (12 Languages):** Dedicated views for **Home** (`/`), **Multi-View Grid** (`/grid`), **Replay & Smart Highlights v2** (`/replay`), **Operations Dashboard** (`/dashboard`), **Supported Platforms Directory** (`/platforms`), **Multi-Account & Stealth v2** (`/accounts`), and **Settings** (`/settings`).
 - **Watch & Preview:** Look up any channel by username, prefix (`twitch:`, `chzzk:`, `douyu:`, etc.), or URL and preview in native quality (including HEVC/1080p60 and YouTube 4K/2K).
 - **Real-Time Chat Capture:** Pulls chat messages, gifts/Super Chats, likes, subscriptions, PK battles, and viewer counts across 7 chat-enabled platforms with automatic reconnects and Schema v3 event logging.
 - **Recording & Recovery:** Captures streams to `.mp4` or `.ts` (auto-remuxed with `+faststart`) alongside `.events.jsonl` sidecars, with in-band SPS/PPS handling, stalled-stream watchdog, auto-retry, **Auto-Merge Split Parts**, **Live Instant Clip** (30s/60s while recording), Force Audio-Only (`-vn`), configurable audio bitrates, and 720p compression.
@@ -70,9 +70,9 @@ Under the hood, it runs locally with [`ffmpeg`](https://ffmpeg.org/), built-in S
 
 ### CLI Tools
 If you don't want to use the UI, you can run the scripts directly (passing a username, platform prefix, or full URL):
-- `node check.js <channel-or-url>` — Returns current live status.
-- `node get-stream.js <channel-or-url>` — Prints resolved HLS/FLV/DASH stream URLs.
-- `node record.js <channel-or-url>` — Starts recording the stream to disk.
+- `node cli/check.js <channel-or-url>` (or `npm run check -- <channel-or-url>`) — Returns current live status.
+- `node cli/get-stream.js <channel-or-url>` (or `npm run stream -- <channel-or-url>`) — Prints resolved HLS/FLV/DASH stream URLs.
+- `node cli/record.js <channel-or-url>` (or `npm run record -- <channel-or-url>`) — Starts recording the stream to disk.
 
 ---
 
@@ -118,9 +118,9 @@ To build the frontend once and start the Express server:
 ```bash
 npm run build:start
 ```
-Then open **`http://localhost:3000`** (or double-click `start.bat` / `build-and-start.bat` on Windows).
+Then open **`http://localhost:3000`** (or double-click `scripts/win/start.bat` / `scripts/win/build-and-start.bat` on Windows).
 
-For active development with hot-reloading, run `npm start` in one terminal and `npm run client:dev` in another (or run `.\dev.bat` on Windows).
+For active development with hot-reloading, run `npm start` in one terminal and `npm run client:dev` in another (or run `.\scripts\win\dev.bat` on Windows).
 
 ---
 
@@ -151,7 +151,7 @@ STEALTH_MODE=0
 
 > [!IMPORTANT]
 > **Don't leak your secrets.**
-> `.gitignore` and `.dockerignore` exclude `.env`, `accounts.json`, `.accounts.key`, `watchlist.json`, `settings.json`, `recorder.db*`, `*.key`, `*.pem`, `/recordings/`, and `bin/yt-dlp*`.
+> `.gitignore` and `.dockerignore` exclude `.env`, `accounts.json`, `.accounts.key`, `watchlist.json`, `settings.json`, `*.db*`, `*.key`, `*.pem`, `*cookies*.txt`, `/recordings/`, `/bin/`, `release-dist/`, and native build artifacts.
 
 ---
 
@@ -159,11 +159,26 @@ STEALTH_MODE=0
 
 The codebase is organized as a modular Express backend (`lib/`, `routes/`) and React 19 + TypeScript + Tailwind v4 + shadcn frontend (`client/src/`), with a manifest-driven provider registry in `lib/providers/index.js`.
 
-- **Architecture & Contributor Guide:** See [`docs/REFACTORING.md`](docs/REFACTORING.md) for module boundaries and the **"How to Add a New Platform"** checklist.
+```text
+.
+├── server.js            # Express + WebSocket web studio entrypoint
+├── launcher.js          # Smart cross-platform desktop/portable launcher
+├── cli/                 # Standalone CLI tools (check.js, get-stream.js, record.js)
+├── lib/                 # Backend core, providers (14 + chat/shared), storage, highlights, utils
+├── routes/              # Express API & SSE/proxy/transcode route handlers
+├── client/              # React 19 + TypeScript + Vite + Tailwind v4 frontend
+├── native/              # Optional Rust native core (napi-rs), stream proxy sidecar & tray launcher
+├── scripts/             # Build/release utilities & Windows batch helpers (scripts/win/)
+├── packaging/           # Windows portable .exe stub & Inno Setup installer config
+├── docs/                # Architecture documentation & UI screenshots
+└── test/                # Node.js built-in test suites
+```
+
 - **Verification commands:**
-  - `npm test` — Runs the 11 domain-split backend test suites (104 tests).
+  - `npm test` — Runs the 18 domain-split backend test suites (181 tests).
   - `npm run build` — Runs TypeScript check (`tsc -b`) and Vite production build (`client/dist/`).
   - `npm --prefix client run lint` — Runs ESLint across the frontend.
+  - `npm run build:native` — Builds the optional Rust native addon, stream proxy sidecar, and launcher (falls back to pure JS when absent or `TLR_DISABLE_NATIVE=1`).
 
 ---
 

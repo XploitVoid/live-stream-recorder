@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useId } from 'react'
+import { useState, useEffect, useCallback, useId, useRef } from 'react'
 import {
   Folder,
   FolderPlus,
@@ -33,38 +33,51 @@ export function FolderBrowserModal({ initialPath, onClose, onSelect }: FolderBro
   const [error, setError] = useState<string | null>(null)
   const [newFolderName, setNewFolderName] = useState('')
   const [creating, setCreating] = useState(false)
+  const mountedRef = useRef(true)
+  const reqSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const loadDir = useCallback(async (dirPath?: string) => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
       const res = await browseStorage(dirPath)
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setData(res)
     } catch (e: unknown) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const res = await browseStorage(initialPath || undefined)
-        if (!cancelled) {
-          setData(res)
-          setError(null)
-        }
-      } catch (e: unknown) {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e))
-        }
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
-    return () => { cancelled = true }
+    let active = true
+    const seq = ++reqSeqRef.current
+    browseStorage(initialPath || undefined)
+      .then((res) => {
+        if (!active || !mountedRef.current || seq !== reqSeqRef.current) return
+        setData(res)
+        setError(null)
+      })
+      .catch((e: unknown) => {
+        if (!active || !mountedRef.current || seq !== reqSeqRef.current) return
+        setError(e instanceof Error ? e.message : String(e))
+      })
+      .finally(() => {
+        if (active && mountedRef.current && seq === reqSeqRef.current) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
   }, [initialPath])
 
   useEffect(() => {

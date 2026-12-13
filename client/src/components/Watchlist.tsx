@@ -354,7 +354,7 @@ export function Watchlist({ onJobsChanged }: Props) {
         <div className="flex flex-wrap gap-2 mb-3 items-center">
           <div className="flex flex-1 min-w-[200px] items-center bg-secondary rounded-lg overflow-hidden border border-border focus-within:border-primary/60 transition">
             {addUsername.trim() ? (
-              <PlatformBadge platform={parsedAdd.platform} className="ml-2 text-[11px]" />
+              <PlatformBadge platform={parsedAdd.platform} target={addUsername} className="ml-2 text-[11px]" />
             ) : (
               <span className="inline-flex items-center px-2.5 text-muted-foreground text-sm">@</span>
             )}
@@ -453,7 +453,7 @@ export function Watchlist({ onJobsChanged }: Props) {
                           <span>...</span>
                         )}
                       </Badge>
-                      {e.platform && e.platform !== 'tiktok' && <PlatformBadge platform={e.platform} />}
+                      {e.platform && e.platform !== 'tiktok' && <PlatformBadge platform={e.platform} target={e.username} />}
                       <span className="text-sm font-medium font-mono truncate">{formatDisplayHandle(e.platform, e.username)}</span>
                       {e.priority === 'high' && (
                         <Badge variant="secondary" className="text-[11px] px-1.5 py-0 bg-amber-600/30 text-amber-200 border-amber-600/40" title={t('watchPriorityHigh')}>
@@ -630,7 +630,7 @@ export function Watchlist({ onJobsChanged }: Props) {
                   <div key={e.id} className={`flex items-center gap-1.5 py-0.5 ${color}`}>
                     <span className="text-muted-foreground font-mono tabular-nums shrink-0">{fmtTime(e.ts)}</span>
                     <EventIcon className="w-3 h-3 shrink-0" />
-                    {e.platform && e.platform !== 'tiktok' && <PlatformBadge platform={e.platform} />}
+                    {e.platform && e.platform !== 'tiktok' && <PlatformBadge platform={e.platform} target={e.username} />}
                     <strong className="font-mono">{formatDisplayHandle(e.platform, e.username)}</strong>
                     <span className="opacity-80">{e.type}</span>
                     {detail && <span className="truncate text-muted-foreground">{detail}</span>}

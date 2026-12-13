@@ -155,7 +155,7 @@ export function GiftEconomyPanel({ recording, hasEvents, onJump }: Props) {
                 <span
                   key={g.name}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-secondary/80 text-foreground/85 border border-border/70 tabular-nums"
-                  title={`${g.diamonds.toLocaleString()} diamonds`}
+                  title={`${g.diamonds.toLocaleString()} ${t('lbDiamonds')}`}
                 >
                   {g.name} ×{g.count}{' '}
                   <span className="inline-flex items-center gap-0.5 text-muted-foreground">

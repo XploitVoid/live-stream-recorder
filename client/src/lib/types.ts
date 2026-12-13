@@ -218,7 +218,7 @@ export interface ChatEvent {
   introText?: string
   host?: { uniqueId?: string; nickname?: string; profilePictureUrl?: string }
   // Emote
-  emotes?: { emoteId: string; imageUrl: string | null }[]
+  emotes?: { emoteId: string; imageUrl: string | null; code?: string; label?: string }[]
   // Caption / subtitle
   text?: string
   lang?: string | null

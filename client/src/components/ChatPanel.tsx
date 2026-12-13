@@ -40,6 +40,8 @@ function isSpam(comment: string | undefined): boolean {
   return score >= 40
 }
 
+type ChatUiStatus = '' | 'connecting' | 'connected' | 'reconnecting' | 'stopping' | 'stopped' | 'error'
+
 interface Props {
   username: string
   platform?: Platform
@@ -49,13 +51,14 @@ export function ChatPanel({ username, platform }: Props) {
   const { t } = useI18n()
   const resolvedPlatform = normalizePlatform(platform)
   const [events, setEvents] = useState<ChatEvent[]>([])
-  const [state, setState] = useState('')
+  const [chatStatus, setChatStatus] = useState<ChatUiStatus>('')
+  const [viewerCount, setViewerCount] = useState<number | null>(null)
   const [chatError, setChatError] = useState<string | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [autoScroll, setAutoScroll] = useState(true)
   const [eventCount, setEventCount] = useState(0)
-  const [keywords, setKeywords] = useState<string[]>(getKeywords())
+  const [keywords, setKeywords] = useState<string[]>(getKeywords)
   const [kwInput, setKwInput] = useState('')
   const [hideSpam, setHideSpam] = useState(false)
   const [pinnedMessage, setPinnedMessage] = useState<{ text: string; user: string } | null>(null)
@@ -116,26 +119,35 @@ export function ChatPanel({ username, platform }: Props) {
     refreshKeywords()
   }
 
-  const applyChatState = useCallback((nextState?: string | null, error?: string | null, viewerCount?: number, nextCanSend?: boolean, nextTopGifters?: ChatTopGifter[]) => {
+  const applyChatState = useCallback((nextState?: string | null, error?: string | null, nextViewerCount?: number, nextCanSend?: boolean, nextTopGifters?: ChatTopGifter[]) => {
     if (typeof nextCanSend === 'boolean') setCanSend(nextCanSend)
     if (Array.isArray(nextTopGifters) && nextTopGifters.length > 0) setTopGifters(nextTopGifters)
+    if (nextViewerCount != null) setViewerCount(nextViewerCount)
     if (!nextState) return
-    const viewerPart = viewerCount != null ? ` · ${viewerCount.toLocaleString()}` : ''
-    const errPart = error ? `: ${error}` : ''
-    setState(`${nextState}${errPart}${viewerPart}`)
     if (error || nextState === 'error') {
       setChatError(error || nextState)
     } else {
       setChatError(null)
     }
-    if (nextState === 'closed' || nextState === 'error' || nextState === 'stopped' || nextState === 'idle') {
+    if (nextState === 'error') {
+      setChatStatus('error')
+      streamingRef.current = false
+      setStreaming(false)
+      setConnecting(false)
+      setCanSend(false)
+    } else if (nextState === 'closed' || nextState === 'stopped' || nextState === 'idle') {
+      setChatStatus('stopped')
       streamingRef.current = false
       setStreaming(false)
       setConnecting(false)
       setCanSend(false)
     } else if (nextState === 'connecting') {
+      setChatStatus('connecting')
       setConnecting(true)
+    } else if (nextState === 'reconnecting') {
+      setChatStatus('reconnecting')
     } else if (nextState === 'connected' || nextState === 'listening' || nextState === 'live') {
+      setChatStatus('connected')
       setConnecting(false)
     }
   }, [])
@@ -267,7 +279,8 @@ export function ChatPanel({ username, platform }: Props) {
     setDeletedUserIds(new Set())
     setTopGifters([])
     setCanSend(false)
-    setState(t('chatConnecting'))
+    setViewerCount(null)
+    setChatStatus('connecting')
     try {
       await startChat(targetUser, targetPlatform)
       if (activeTargetRef.current !== targetKey || actionSeqRef.current !== seq) {
@@ -296,10 +309,11 @@ export function ChatPanel({ username, platform }: Props) {
     setStreaming(false)
     setConnecting(false)
     setChatError(null)
-    setState(t('chatStopping'))
+    setViewerCount(null)
+    setChatStatus('stopping')
     try { await stopChat(username, resolvedPlatform) } catch { /* ignore */ }
     if (activeTargetRef.current === targetKey && actionSeqRef.current === seq) {
-      setState(t('chatStopped'))
+      setChatStatus('stopped')
       setCanSend(false)
     }
   }
@@ -384,18 +398,45 @@ export function ChatPanel({ username, platform }: Props) {
     }
   }
 
+  const statusDotClass = chatError || chatStatus === 'error'
+    ? 'bg-destructive'
+    : chatStatus === 'connected'
+      ? 'bg-emerald-500'
+      : chatStatus === 'connecting' || chatStatus === 'reconnecting' || chatStatus === 'stopping'
+        ? 'bg-amber-500 animate-pulse'
+        : 'bg-muted-foreground/50'
+
+  const statusLabel = chatError || chatStatus === 'error'
+    ? (chatError && chatError !== 'error' ? `${t('chatErrorStatus')}: ${chatError}` : t('chatErrorStatus'))
+    : chatStatus === 'connected'
+      ? t('chatConnected')
+      : chatStatus === 'connecting'
+        ? t('chatConnecting')
+        : chatStatus === 'reconnecting'
+          ? t('chatReconnecting')
+          : chatStatus === 'stopping'
+            ? t('chatStopping')
+            : chatStatus === 'stopped'
+              ? t('chatStopped')
+              : ''
+
   return (
     <div className="flex flex-col h-full min-h-[300px] overflow-hidden">
       <div className="flex items-center justify-between gap-1.5 flex-wrap mb-2">
         <h2 className="font-semibold text-foreground flex items-center gap-1.5 text-sm min-w-0 flex-1">
           <MessageSquare className="w-4 h-4 text-muted-foreground shrink-0" />
           <span className="shrink-0">{t('chatTitle')}</span>
-          {state && (
+          {chatStatus && (
             <span
-              className={`text-xs font-normal font-mono tabular-nums truncate ${chatError ? 'text-destructive' : 'text-muted-foreground'}`}
-              title={state}
-            >
-              · {state}
+              className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
+              title={statusLabel}
+              role="status"
+              aria-label={statusLabel}
+            />
+          )}
+          {chatStatus === 'connected' && viewerCount != null && (
+            <span className="text-[11px] font-normal font-mono tabular-nums text-muted-foreground shrink-0">
+              {viewerCount.toLocaleString()}
             </span>
           )}
         </h2>
@@ -420,6 +461,16 @@ export function ChatPanel({ username, platform }: Props) {
           </Button>
         </div>
       </div>
+
+      {chatError ? (
+        <div className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 mb-2 text-[11px] text-destructive break-words">
+          {chatError !== 'error' ? `${t('chatErrorStatus')}: ${chatError}` : t('chatErrorStatus')}
+        </div>
+      ) : chatStatus === 'reconnecting' ? (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 mb-2 text-[11px] text-amber-600 dark:text-amber-400">
+          {t('chatReconnecting')}
+        </div>
+      ) : null}
 
       {resolvedPlatform === 'tiktok' && giftsOpen && (
         <ChatGiftCatalog

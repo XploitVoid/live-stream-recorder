@@ -21,21 +21,23 @@ COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && rm -rf node_modules/ffprobe-static/bin node_modules/ffmpeg-static/ffmpeg* && npm cache clean --force
 
 # Copy backend source code (kept root-owned so runtime node user cannot modify source)
-COPY server.js check.js get-stream.js record.js ./
+COPY server.js ./
+COPY cli/ ./cli/
 COPY lib/ ./lib/
 COPY routes/ ./routes/
 
 # Copy the built client from Stage 1
 COPY --from=builder /app/client/dist ./client/dist
 
-# Ensure /app (for runtime db/config creation) and /app/recordings are writable by node, while source subdirs remain root-owned
-RUN mkdir -p recordings/highlights recordings/thumbs recordings/audio && chown node:node /app && chown -R node:node /app/recordings
+# Create dedicated writable data directory for runtime db/config/recordings while keeping /app and backend source root-owned
+RUN mkdir -p /app/data/recordings/highlights /app/data/recordings/thumbs /app/data/recordings/audio && chown -R node:node /app/data
 
 USER node
 
 # Bind to all network interfaces so it's accessible outside the container
 ENV HOST=0.0.0.0
 ENV PORT=3000
+ENV TLR_DATA_DIR=/app/data
 
 EXPOSE 3000
 

@@ -1,8 +1,7 @@
 import { Link, useLocation } from 'react-router-dom'
-import { Radio, LayoutGrid, Activity, Disc, Globe, Layers, Shield, Settings } from 'lucide-react'
-import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
+import { Radio, LayoutGrid, Activity, Disc, Layers, Shield, Settings } from 'lucide-react'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
-import { useI18n, SUPPORTED_LANGS } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n'
 import { StealthToggle } from './StealthToggle'
 
 const NAV_ITEMS = [
@@ -14,7 +13,7 @@ const NAV_ITEMS = [
 ] as const
 
 export function Header() {
-  const { lang, setLang, t } = useI18n()
+  const { t } = useI18n()
   const { pathname } = useLocation()
 
   return (
@@ -36,7 +35,7 @@ export function Header() {
 
         <nav
           aria-label="Primary navigation"
-          className="inline-flex items-center rounded-lg bg-secondary/70 border border-border/70 p-0.5 gap-0.5 shrink-0"
+          className="inline-flex max-w-full overflow-x-auto items-center rounded-lg bg-secondary/70 border border-border/70 p-0.5 gap-0.5 shrink-0"
         >
           {NAV_ITEMS.map(({ to, labelKey, icon: Icon }) => {
             const active = pathname === to
@@ -61,24 +60,6 @@ export function Header() {
 
       <div className="flex items-center gap-1.5 shrink-0">
         <StealthToggle />
-
-        <Select value={lang} onValueChange={(v) => setLang(v as typeof lang)}>
-          <SelectTrigger
-            aria-label={t('langSelectLabel')}
-            className="w-auto px-2 gap-1 h-8 text-xs bg-secondary/70 border-border/80 shrink-0"
-            size="sm"
-          >
-            <Globe className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-            <span>{lang.toUpperCase()}</span>
-          </SelectTrigger>
-          <SelectContent align="end">
-            {SUPPORTED_LANGS.map((l) => (
-              <SelectItem key={l.code} value={l.code}>
-                {l.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
 
         <Tooltip>
           <TooltipTrigger

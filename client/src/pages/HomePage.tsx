@@ -34,6 +34,7 @@ export function HomePage() {
 
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<CheckResult | null>(null)
+  const [checkSeq, setCheckSeq] = useState(0)
   const [checkOptions, setCheckOptions] = useState<{ videoPassword?: string; extractorArgs?: string }>({})
   const jobsRef = useRef<{ refresh: () => void }>(null)
   const filesRef = useRef<{ refresh: () => void }>(null)
@@ -75,6 +76,7 @@ export function HomePage() {
       if (!mountedRef.current || pathnameRef.current !== '/') return
       setLoading(false)
       setResult(data)
+      setCheckSeq((n) => n + 1)
       setCheckOptions(opts || {})
       if (data.username) {
         const plat: Platform = data.platform || 'tiktok'
@@ -129,17 +131,17 @@ export function HomePage() {
         <StatusSection key={`status-${result.platform || 'tiktok'}-${result.username}`} data={result} />
       )}
 
-      {result && result.live && result.streamsAvailable && (
+      {result && !loading && result.live && result.streamsAvailable && (
         <StreamPlayer
-          key={`player-${result.platform || 'tiktok'}-${result.username}`}
+          key={`player-${result.platform || 'tiktok'}-${result.username}-${checkSeq}`}
           data={result}
           checkOptions={checkOptions}
           onRecordStarted={handleRecordStarted}
         />
       )}
 
-      {result && result.live && !result.streamsAvailable && (
-        <BlockedStreams key={`blocked-${result.platform || 'tiktok'}-${result.username}`} data={result} />
+      {result && !loading && result.live && !result.streamsAvailable && (
+        <BlockedStreams key={`blocked-${result.platform || 'tiktok'}-${result.username}-${checkSeq}`} data={result} />
       )}
 
       <Watchlist onJobsChanged={handleJobsChanged} />

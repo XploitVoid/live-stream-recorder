@@ -1,0 +1,153 @@
+name: Native Rust Build & Release Packaging
+
+on:
+  push:
+    paths:
+      - 'native/**'
+      - 'scripts/build-native.js'
+      - 'scripts/package-release.js'
+      - '.github/workflows/native-build.yml'
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'scripts/build-native.js'
+      - 'scripts/package-release.js'
+      - '.github/workflows/native-build.yml'
+  workflow_dispatch:
+    inputs:
+      tls_impersonate:
+        description: Build tlr-stream-proxy with BoringSSL TLS/H2 impersonation
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build-native:
+    name: Build Rust (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            cross: false
+          - name: linux-x64
+            os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            cross: false
+          - name: macos-arm64
+            os: macos-14
+            rust_target: aarch64-apple-darwin
+            cross: false
+          - name: macos-x64
+            os: macos-14
+            rust_target: x86_64-apple-darwin
+            cross: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Run Rust unit tests & Clippy
+        if: ${{ !matrix.cross }}
+        run: |
+          cargo clippy --manifest-path native/tlr-core/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path native/tlr-stream-proxy/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path native/tlr-launcher/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path native/tlr-core/Cargo.toml
+          cargo test --manifest-path native/tlr-stream-proxy/Cargo.toml
+          cargo test --manifest-path native/tlr-launcher/Cargo.toml
+
+      - name: Build native artifacts (${{ matrix.rust_target }})
+        run: |
+          if [ "${{ inputs.tls_impersonate == true }}" = "true" ]; then
+            node scripts/build-native.js --target=${{ matrix.rust_target }} --tls-impersonate
+          else
+            node scripts/build-native.js --target=${{ matrix.rust_target }}
+          fi
+
+      - name: Run native Node integration & parity tests
+        if: ${{ !matrix.cross }}
+        run: node --test --test-concurrency=1 test/native-parity.test.js test/stream-proxy.test.js test/launcher-native.test.js
+
+      - name: Collect native artifacts
+        shell: bash
+        run: |
+          mkdir -p "native-out/${{ matrix.name }}"
+          cp native/tlr-core/*.node "native-out/${{ matrix.name }}/"
+          if [ "${{ matrix.name }}" = "windows-x64" ]; then
+            cp native/tlr-stream-proxy/tlr-stream-proxy.exe "native-out/${{ matrix.name }}/"
+            cp native/tlr-launcher/tlr-launcher.exe "native-out/${{ matrix.name }}/"
+          else
+            cp native/tlr-stream-proxy/tlr-stream-proxy "native-out/${{ matrix.name }}/"
+            cp native/tlr-launcher/tlr-launcher "native-out/${{ matrix.name }}/"
+          fi
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.name }}
+          path: native-out/${{ matrix.name }}/*
+          if-no-files-found: error
+
+  package-release:
+    name: Package Cross-Platform Releases
+    needs: build-native
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root & client dependencies and build frontend
+        run: |
+          npm ci
+          npm --prefix client ci
+          npm run build
+
+      - name: Download native artifacts for all 4 targets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native-dist
+
+      - name: Normalize downloaded native artifact directory names
+        shell: bash
+        run: |
+          for d in native-dist/native-*; do
+            target="${d#native-dist/native-}"
+            mv "$d" "native-dist/$target"
+          done
+          ls -laR native-dist
+
+      - name: Package all 4 release targets with native acceleration
+        run: node scripts/package-release.js --target all --native-dir native-dist --no-installer
+
+      - name: Upload release artifacts & SHA256SUMS.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-dist/artifacts/*
+          if-no-files-found: error

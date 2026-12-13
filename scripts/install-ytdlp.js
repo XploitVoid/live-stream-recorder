@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
-const { finished } = require('stream/promises');
+const { pipeline } = require('stream/promises');
 const { dataPath } = require('../lib/data-dir');
 
 const FETCH_METADATA_TIMEOUT_MS = 20_000;
@@ -186,7 +186,7 @@ async function installYtDlp({
     const out = fs.createWriteStream(tmpPath);
     const bodyStream = Readable.fromWeb(binRes.body);
     bodyStream.on('data', () => resetDownloadTimer());
-    await finished(bodyStream.pipe(out));
+    await pipeline(bodyStream, out);
     if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
 
     const actualSha = sha256File(tmpPath);

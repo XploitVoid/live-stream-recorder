@@ -5,8 +5,20 @@ import tailwindcss from '@tailwindcss/vite'
 
 // https://vite.dev/config/
 const apiTarget = `http://127.0.0.1:${process.env.PORT || '3000'}`;
-const isLoopbackOrigin = (raw: string | undefined) =>
-  typeof raw === 'string' && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(raw);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const isSameDevOrigin = (raw: string | undefined, reqHost: string | undefined): boolean => {
+  if (typeof raw !== 'string' || !raw.trim() || typeof reqHost !== 'string' || !reqHost.trim()) {
+    return false;
+  }
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (!LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return false;
+    return u.host.toLowerCase() === reqHost.trim().toLowerCase();
+  } catch {
+    return false;
+  }
+};
 const makeProxyConfig = (): ProxyOptions => ({
   target: apiTarget,
   changeOrigin: true,
@@ -14,8 +26,9 @@ const makeProxyConfig = (): ProxyOptions => ({
     proxy.on('proxyReq', (proxyReq, req) => {
       const origin = Array.isArray(req.headers.origin) ? req.headers.origin[0] : req.headers.origin;
       const referer = Array.isArray(req.headers.referer) ? req.headers.referer[0] : req.headers.referer;
-      if (isLoopbackOrigin(origin)) proxyReq.setHeader('origin', apiTarget);
-      if (isLoopbackOrigin(referer)) proxyReq.setHeader('referer', `${apiTarget}/`);
+      const reqHost = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
+      if (isSameDevOrigin(origin, reqHost)) proxyReq.setHeader('origin', apiTarget);
+      if (isSameDevOrigin(referer, reqHost)) proxyReq.setHeader('referer', `${apiTarget}/`);
     });
   },
 });
@@ -24,7 +37,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
   },
   server: {

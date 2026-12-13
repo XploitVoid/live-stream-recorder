@@ -852,7 +852,7 @@ test('Douyu native pure-MD5 resolver extracts room ID, computes auth, prevents c
   // 3. fetchLiveStatus mocked end-to-end: live FLV room + Date header + no Cookie leak to open.douyucdn.cn
   const prevStealthMode = stealth.getStealthMode();
   const prevStealth = stealth.getStealthPlatforms();
-  const prevAcc = accounts.add('douyu-test', 'acf_did=abc123', '', 'ytdlp');
+  const prevAcc = accounts.add('douyu-test', 'acf_did=abc123', '', 'ytdlp', 'douyu.com');
   try {
     stealth.setStealthMode(false, { persist: false });
     stealth.setStealthPlatforms({ ...prevStealth, ytdlp: false }, { persist: false });
@@ -1132,9 +1132,46 @@ test('yt-dlp runtime, DASH/HEVC/VOD parsing, live_chat converter, recorder args,
           }],
         },
       }),
+      JSON.stringify({
+        replayChatItemAction: {
+          videoOffsetTimeMsec: '15000',
+          actions: [{
+            addChatItemAction: {
+              item: {
+                liveChatTextMessageRenderer: {
+                  authorName: { simpleText: 'Carol' },
+                  authorExternalChannelId: 'UC789',
+                  message: {
+                    runs: [
+                      { text: 'hi ' },
+                      { emoji: { emojiId: '😂', shortcuts: [':joy:'] } },
+                      {
+                        emoji: {
+                          emojiId: 'hand-pink-waving',
+                          shortcuts: [':hand-pink-waving:'],
+                          isCustomEmoji: true,
+                          image: { thumbnails: [{ url: '//yt3.ggpht.com/waving=w48-h48-c-k-nd' }] },
+                        },
+                      },
+                      {
+                        emoji: {
+                          emojiId: 'hand-pink-waving',
+                          shortcuts: [':hand-pink-waving:'],
+                          isCustomEmoji: true,
+                          image: { thumbnails: [{ url: '//yt3.ggpht.com/waving=w48-h48-c-k-nd' }] },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }],
+        },
+      }),
     ].join('\n') + '\n', 'utf8');
     const conv = await ytdlpRuntime.convertYtDlpLiveChatJsonToEvents(liveChatJson, eventsOut, baseMs);
-    assert.equal(conv.convertedCount, 2);
+    assert.equal(conv.convertedCount, 3);
     const evLines = fs.readFileSync(eventsOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(evLines[0].type, 'chat');
     assert.equal(evLines[0].ts, baseMs + 5000);
@@ -1142,6 +1179,11 @@ test('yt-dlp runtime, DASH/HEVC/VOD parsing, live_chat converter, recorder args,
     assert.equal(evLines[1].type, 'gift');
     assert.equal(evLines[1].ts, baseMs + 12000);
     assert.equal(evLines[1].diamondCount, 10);
+    assert.equal(evLines[2].type, 'chat');
+    assert.equal(evLines[2].comment, 'hi 😂:hand-pink-waving::hand-pink-waving:');
+    assert.equal(evLines[2].emotes.length, 1);
+    assert.equal(evLines[2].emotes[0].code, ':hand-pink-waving:');
+    assert.equal(evLines[2].emotes[0].imageUrl, 'https://yt3.ggpht.com/waving=w48-h48-c-k-nd');
 
     // 7. getYtDlpStatus returns structured status
     const status = ytdlpRuntime.getYtDlpStatus();
@@ -1281,4 +1323,80 @@ test('yt-dlp runtime, DASH/HEVC/VOD parsing, live_chat converter, recorder args,
       ytdlpDownloadSubtitles: prevSettings.ytdlpDownloadSubtitles,
     });
   }
+});
+
+test('ytdlp.pickBestYtDlpThumbnail selects full-res pscp.tv and largest sized thumbnails safely', async () => {
+  const ytdlp = require('../lib/providers/ytdlp');
+
+  // 1. X/Periscope thumbnails: d=0 (eyJkIjowfQ) is original full resolution vs d=128 / d=360
+  const thumbOrig = 'https://prod-fastly-a.video.pscp.tv/Transcoding/v1/live_thumbnail/atla/eyJkIjowfQ/2JQLyzrkoQXbok/latest.jpg?token=abc';
+  const thumb128 = 'https://prod-fastly-a.video.pscp.tv/Transcoding/v1/live_thumbnail/atla/eyJkIjoxMjh9/2JQLyzrkoQXbok/latest.jpg?token=abc';
+  const thumb360 = 'https://prod-fastly-a.video.pscp.tv/Transcoding/v1/live_thumbnail/atla/eyJkIjozNjB9/2JQLyzrkoQXbok/latest.jpg?token=abc';
+  assert.equal(
+    ytdlp.pickBestYtDlpThumbnail({
+      thumbnail: thumb360,
+      thumbnails: [
+        { id: '0', url: thumbOrig },
+        { id: '1', url: thumb128 },
+        { id: '2', url: thumb360 },
+      ],
+    }),
+    thumbOrig,
+  );
+
+  // 2. Explicit width/height thumbnails pick the largest area
+  assert.equal(
+    ytdlp.pickBestYtDlpThumbnail({
+      thumbnail: 'https://cdn.example.com/small.jpg',
+      thumbnails: [
+        { url: 'https://cdn.example.com/small.jpg', width: 320, height: 180 },
+        { url: 'https://cdn.example.com/hd.jpg', width: 1920, height: 1080 },
+      ],
+    }),
+    'https://cdn.example.com/hd.jpg',
+  );
+
+  // 3. Unmeasured default thumbnail is preserved when other candidates only have partial sizes
+  assert.equal(
+    ytdlp.pickBestYtDlpThumbnail({
+      thumbnail: 'https://cdn.example.com/maxres.jpg',
+      thumbnails: [
+        { url: 'https://cdn.example.com/small.jpg', width: 320, height: 180 },
+        { url: 'https://cdn.example.com/maxres.jpg' },
+      ],
+    }),
+    'https://cdn.example.com/maxres.jpg',
+  );
+
+  // 4. Non-HTTPS URLs are ignored
+  assert.equal(
+    ytdlp.pickBestYtDlpThumbnail({
+      thumbnail: 'http://cdn.example.com/insecure.jpg',
+      thumbnails: [
+        { url: 'javascript:alert(1)', width: 9999, height: 9999 },
+        { url: 'http://cdn.example.com/insecure.jpg', width: 1920, height: 1080 },
+        { url: 'https://cdn.example.com/safe.jpg', width: 640, height: 360 },
+      ],
+    }),
+    'https://cdn.example.com/safe.jpg',
+  );
+
+  // 5. fetchViaYtDlp returns full-res coverUrl from thumbnails
+  const res = await ytdlp.fetchViaYtDlp('https://x.com/i/broadcasts/2JQLyzrkoQXbok', {
+    ytDlpExec: async () => JSON.stringify({
+      is_live: true,
+      id: '2JQLyzrkoQXbok',
+      title: 'Test X Broadcast',
+      thumbnail: thumb360,
+      thumbnails: [
+        { id: '0', url: thumbOrig },
+        { id: '1', url: thumb128 },
+        { id: '2', url: thumb360 },
+      ],
+      formats: [
+        { format_id: 'hls-1', protocol: 'm3u8_native', height: 1080, url: 'https://prod-fastly-a.video.pscp.tv/live/master.m3u8' },
+      ],
+    }),
+  });
+  assert.equal(res.coverUrl, thumbOrig);
 });

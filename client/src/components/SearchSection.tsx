@@ -42,8 +42,8 @@ export function SearchSection({
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [videoPassword, setVideoPassword] = useState('')
   const [extractorArgs, setExtractorArgs] = useState('')
-  const [history, setHistory] = useState(getHistory())
-  const [favorites, setFavorites] = useState(getFavorites())
+  const [history, setHistory] = useState(getHistory)
+  const [favorites, setFavorites] = useState(getFavorites)
   const lastInitialRef = useRef<string | null>(null)
   const lastCheckedRef = useRef<string | null>(null)
   const reqIdRef = useRef(0)
@@ -216,6 +216,7 @@ export function SearchSection({
             {username.trim() ? (
               <PlatformBadge
                 platform={detectedPlatform}
+                target={username}
                 className="ml-2.5 text-[11px] px-2 py-0.5 select-none"
               />
             ) : (
@@ -321,7 +322,7 @@ export function SearchSection({
                   onClick={() => void runCheck(fav.username, fav.platform)}
                   className="inline-flex items-center gap-1 px-2 py-1 hover:bg-amber-500/15 transition-colors cursor-pointer font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
-                  {fav.platform !== 'tiktok' && <PlatformBadge platform={fav.platform} className="text-[11px] px-1 py-0" />}
+                  {fav.platform !== 'tiktok' && <PlatformBadge platform={fav.platform} target={fav.username} className="text-[11px] px-1 py-0" />}
                   <span>{formatDisplayHandle(fav.platform, fav.username)}</span>
                 </button>
                 <button
@@ -353,7 +354,7 @@ export function SearchSection({
                   onClick={() => void runCheck(entry.username, entry.platform)}
                   className="inline-flex items-center gap-1 px-2 py-1 hover:bg-secondary transition-colors cursor-pointer font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
-                  {entry.platform !== 'tiktok' && <PlatformBadge platform={entry.platform} className="text-[11px] px-1 py-0" />}
+                  {entry.platform !== 'tiktok' && <PlatformBadge platform={entry.platform} target={entry.username} className="text-[11px] px-1 py-0" />}
                   <span>{formatDisplayHandle(entry.platform, entry.username)}</span>
                 </button>
                 <button

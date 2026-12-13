@@ -9,9 +9,10 @@ const path = require('path');
 const compression = require('compression');
 const { resolveFfmpeg } = require('./lib/ffmpeg');
 const { getEncoder, ENCODER_LABELS, shutdownTranscodes } = require('./lib/transcode');
-const { shutdownAll, activeFilePaths } = require('./lib/recorder');
+const { shutdownAll, activeFilePaths, getJobsList } = require('./lib/recorder');
 const { getRecordingsDir, shutdownMediaProcs, recoverOrphanedTsFiles } = require('./lib/storage');
 const { shutdownCutProcs } = require('./lib/highlights');
+const { shutdownStreamProxy } = require('./lib/native/stream-proxy');
 const chat = require('./lib/chat');
 const watcher = require('./lib/watcher');
 const db = require('./lib/db');
@@ -73,7 +74,7 @@ app.use((req, res, next) => {
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('X-XSS-Protection', '0'); // modern browsers use CSP instead
   // No 'unsafe-inline' on script-src — Vite emits hashed external bundles
@@ -141,7 +142,7 @@ const SENSITIVE_GET_PATHS = new Set([
   '/api/search/status',
 ]);
 app.use((req, res, next) => {
-  if (req.method !== 'GET') return next();
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   const normPath = req.path.toLowerCase().replace(/\/+$/, '');
   if (!SENSITIVE_GET_PATHS.has(normPath)) return next();
   if (isCrossSiteRequest(req)) {
@@ -257,6 +258,16 @@ if (APP_TOKEN) {
   );
 }
 
+// ── Live status endpoint for launcher tray & diagnostics ──
+app.get('/api/status', (_req, res) => {
+  const activeRecordings = getJobsList().filter((j) => !j.exited).length;
+  res.json({
+    ok: true,
+    activeRecordings,
+    recordingsDir: getRecordingsDir(),
+  });
+});
+
 // ── Per-IP rate limit for mutations & expensive search ──
 const mutationLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
 const searchLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
@@ -368,12 +379,24 @@ async function shutdown() {
   try { shutdownTranscodes(); } catch {}
   try { shutdownMediaProcs(); } catch {}
   try { shutdownCutProcs(); } catch {}
+  try { shutdownStreamProxy(); } catch {}
   try { chat.closeAll(); } catch {}
   try { db.closeDb(); } catch {}
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('SIGBREAK', shutdown);
+if (process.env.TLR_LAUNCHER_IPC === 'stdin') {
+  process.stdin.resume();
+  let stdinBuf = '';
+  process.stdin.on('data', (chunk) => {
+    stdinBuf += chunk.toString('utf8');
+    if (stdinBuf.length > 1024) stdinBuf = stdinBuf.slice(-1024);
+    if (/\bshutdown\b/i.test(stdinBuf)) shutdown();
+  });
+  process.stdin.on('end', () => shutdown());
+}
 process.on('unhandledRejection', (reason) => {
   console.warn('[server] unhandledRejection:', reason?.message || reason);
 });
@@ -392,7 +415,7 @@ httpServer = app.listen(PORT, HOST, () => {
   if (process.env.DISABLE_BACKGROUND_TASKS !== '1' && process.env.NODE_ENV !== 'test') {
     setImmediate(async () => {
       try { await recoverOrphanedTsFiles(activeFilePaths()); } catch {}
-      try { db.syncAllRecordings({ force: true }); } catch {}
+      try { await db.syncAllRecordingsAsync({ force: true }); } catch {}
     });
   }
 });

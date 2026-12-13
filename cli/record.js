@@ -1,21 +1,22 @@
-// record.js — Record a live TikTok stream to an MP4 file via ffmpeg.
-// Usage: node record.js <username> [outputDir]
-//   e.g. node record.js tv_asahi_news ./recordings
+// cli/record.js — Record a live TikTok stream to an MP4 file via ffmpeg.
+// Usage: node cli/record.js <username> [outputDir]
+//   e.g. node cli/record.js tv_asahi_news ./recordings
 //
 // Requires ffmpeg installed and on PATH.
 // Stop recording with Ctrl+C — ffmpeg will finalize the file cleanly.
 
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
+const { dataPath } = require('../lib/data-dir');
+require('dotenv').config({ path: dataPath('.env'), quiet: true });
 const { spawn } = require('child_process');
 const fs = require('fs');
-const { getProvider, parseChannelInput } = require('./lib/providers');
-const { resolveFfmpeg, buildRecordArgs } = require('./lib/ffmpeg');
-const { safeChannelSlug, isValidStreamUrl, assertPublicDns, safeError } = require('./lib/utils');
-const { getProxyAgent, getFfmpegProxyEnv } = require('./lib/proxy-config');
-const stealth = require('./lib/stealth');
-const { startYouTubeAdaptivePump } = require('./lib/youtube-live-pump');
-const youtube = require('./lib/providers/youtube');
+const { getProvider, parseChannelInput } = require('../lib/providers');
+const { resolveFfmpeg, buildRecordArgs } = require('../lib/ffmpeg');
+const { safeChannelSlug, isValidStreamUrl, assertPublicDns, safeError } = require('../lib/utils');
+const { getProxyAgent, getFfmpegProxyEnv } = require('../lib/proxy-config');
+const stealth = require('../lib/stealth');
+const { startYouTubeAdaptivePump } = require('../lib/youtube-live-pump');
+const youtube = require('../lib/providers/youtube');
 
 function timestamp() {
   const d = new Date();
@@ -27,7 +28,7 @@ async function main() {
   const { platform, username } = parseChannelInput(process.argv[2], 'tiktok');
   const rawOutDir = process.argv[3] || './recordings';
   if (!username) {
-    console.error('Usage: node record.js <channel_or_url> [outputDir]');
+    console.error('Usage: node cli/record.js <channel_or_url> [outputDir]');
     process.exit(2);
   }
   if (rawOutDir.startsWith('-')) {

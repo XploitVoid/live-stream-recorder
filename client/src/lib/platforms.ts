@@ -86,9 +86,11 @@ export function cleanUsernameInput(raw: string): string {
       if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
         const m = url.pathname.match(/^\/@?([^/]+)/)
         s = m ? m[1] : ''
+      } else {
+        return ''
       }
     } catch {
-      // fall through
+      return ''
     }
   } else {
     s = s.replace(/^@/, '').replace(/\/live(?:[/?#].*)?$/i, '')
@@ -105,7 +107,7 @@ function cleanSimplePathSlug(raw: string, hostPattern: RegExp, lowercase = true)
       const m = url.pathname.match(/^\/([^/]+)/)
       s = m ? m[1] : ''
     } catch {
-      // fall through
+      return ''
     }
   } else {
     s = s.replace(/^@/, '').replace(/[/?#].*$/, '')
@@ -144,7 +146,7 @@ function cleanYouTubeInput(raw: string): string {
       }
       s = (first === 'c' || first === 'user') && parts[1] ? parts[1] : first
     } catch {
-      // fall through
+      return ''
     }
   }
   s = s.replace(/\/(?:live|streams|featured|videos|about)(?:[/?#].*)?$/i, '').replace(/[?#].*$/, '').trim()
@@ -168,11 +170,12 @@ function cleanSoopInput(raw: string): string {
         return id ? `kr_${id}` : ''
       }
       if (host === 'sooplive.com' || host.endsWith('.sooplive.com')) {
-        const seg = parts[0] || ''
+        const seg = parts.find((p) => !/^(?:station|catch|live|player)$/i.test(p)) || ''
         return seg.replace(/^@/, '').trim().toLowerCase()
       }
+      return ''
     } catch {
-      // fall through
+      return ''
     }
   }
   s = s.replace(/[?#].*$/, '').replace(/^@/, '').trim()
@@ -192,7 +195,7 @@ function cleanChzzkInput(raw: string): string {
       const parts = url.pathname.replace(/^\/+/, '').split('/').filter(Boolean)
       s = parts[0]?.toLowerCase() === 'live' && parts[1] ? parts[1] : (parts[0] || '')
     } catch {
-      // fall through
+      return ''
     }
   } else {
     s = s.replace(/^@/, '').replace(/[/?#].*$/, '')
@@ -210,7 +213,7 @@ function cleanBilibiliInput(raw: string): string {
       const firstPart = (parts[0] || '').toLowerCase()
       s = (firstPart === 'blanc' || firstPart === 'h5') && parts[1] ? parts[1] : (parts[0] || '')
     } catch {
-      // fall through
+      return ''
     }
   } else {
     s = s.replace(/^@/, '').replace(/[/?#].*$/, '')
@@ -241,7 +244,7 @@ function cleanRumbleInput(raw: string): string {
         s = ''
       }
     } catch {
-      // fall through
+      return ''
     }
   }
   s = s.replace(/\/live(?:[/?#].*)?$/i, '').replace(/[?#].*$/, '').trim()
@@ -269,7 +272,7 @@ function clean17LiveInput(raw: string): string {
         }
       }
     } catch {
-      // fall through
+      return ''
     }
   } else {
     s = s.replace(/^@/, '').replace(/[/?#].*$/, '')
@@ -286,7 +289,7 @@ function cleanMixchInput(raw: string): string {
       const parts = url.pathname.replace(/^\/+/, '').split('/').filter(Boolean)
       s = parts[0]?.toLowerCase() === 'u' && parts[1] ? parts[1] : (parts[0] || '')
     } catch {
-      // fall through
+      return ''
     }
   } else {
     s = s.replace(/^@/, '').replace(/[/?#].*$/, '')
@@ -311,7 +314,7 @@ function cleanRutubeInput(raw: string): string {
       if (first === 'u' && parts[1]) return `u_${parts[1].replace(/^@/, '').toLowerCase()}`
       return ''
     } catch {
-      // fall through
+      return ''
     }
   }
   s = s.replace(/^@/, '').replace(/[/?#].*$/, '').trim()
@@ -510,8 +513,16 @@ export function parseChannelInput(
       if (/^https:\/\//i.test(s) || fallback === 'ytdlp') {
         return { platform: 'ytdlp', username: cleanYtDlpInput(s) }
       }
+      if (/^http:\/\//i.test(s)) {
+        return { platform: fallback, username: '' }
+      }
     } catch {
-      // fall through
+      if (/^https:\/\//i.test(s)) {
+        return { platform: 'ytdlp', username: '' }
+      }
+      if (/^http:\/\//i.test(s)) {
+        return { platform: fallback, username: '' }
+      }
     }
   }
 
@@ -563,4 +574,89 @@ export function formatDisplayHandle(platform: Platform | undefined, username: st
     }
   }
   return `@${username}`
+}
+
+export type YtDlpSiteBrandId =
+  | 'x'
+  | 'douyin'
+  | 'douyu'
+  | 'huya'
+  | 'kwai'
+  | 'pandatv'
+  | 'flextv'
+  | 'popkon'
+  | 'rplay'
+
+export interface YtDlpSiteBrand {
+  id: YtDlpSiteBrandId
+  label: string
+}
+
+const YTDLP_SITE_BRAND_RULES: ReadonlyArray<{
+  id: YtDlpSiteBrandId
+  label: string
+  prefixes: readonly string[]
+  hosts: readonly string[]
+}> = [
+  { id: 'x', label: 'X (Twitter)', prefixes: ['x', 'twitter'], hosts: ['x.com', 'twitter.com'] },
+  { id: 'douyin', label: 'Douyin', prefixes: ['douyin'], hosts: ['douyin.com'] },
+  { id: 'douyu', label: 'Douyu', prefixes: ['douyu'], hosts: ['douyu.com'] },
+  { id: 'huya', label: 'Huya', prefixes: ['huya'], hosts: ['huya.com'] },
+  { id: 'kwai', label: 'Kwai', prefixes: ['kwai', 'kuaishou'], hosts: ['kwai.com', 'kuaishou.com'] },
+  { id: 'pandatv', label: 'PandaTV', prefixes: ['pandatv', 'pandalive'], hosts: ['pandalive.co.kr'] },
+  { id: 'flextv', label: 'FLEXtv', prefixes: ['flextv'], hosts: ['flextv.co.kr'] },
+  { id: 'popkon', label: 'Popkon TV', prefixes: ['popkon', 'popkontv'], hosts: ['popkontv.com'] },
+  { id: 'rplay', label: 'RPLAY', prefixes: ['rplay'], hosts: ['rplay.live'] },
+]
+
+function matchBrandByHost(hostname: string): YtDlpSiteBrand | null {
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, '')
+  if (!h) return null
+  for (const rule of YTDLP_SITE_BRAND_RULES) {
+    if (rule.hosts.some((d) => h === d || h.endsWith(`.${d}`))) {
+      return { id: rule.id, label: rule.label }
+    }
+  }
+  return null
+}
+
+/**
+ * Identify a known Batch 3 site brand (e.g. X/Twitter, Douyin, Douyu) from a
+ * channel input, URL, or `ytdlp_...` recording filename/path.
+ */
+export function detectYtDlpSiteBrand(target?: string | null): YtDlpSiteBrand | null {
+  if (typeof target !== 'string') return null
+  let s = target.trim()
+  if (!s) return null
+
+  const prefMatch = s.match(/^([a-z0-9]+):(.*)$/i)
+  if (prefMatch) {
+    const prefix = prefMatch[1].toLowerCase()
+    const rest = prefMatch[2].trim()
+    for (const rule of YTDLP_SITE_BRAND_RULES) {
+      if (rule.prefixes.includes(prefix)) {
+        return { id: rule.id, label: rule.label }
+      }
+    }
+    if (prefix === 'ytdlp' || prefix === 'generic' || prefix === 'streamlink') {
+      s = rest
+      if (!s) return null
+    }
+  }
+
+  if (/^https?:\/\//i.test(s) || /^[a-z0-9.-]+\.[a-z]{2,}(?:[/?#]|$)/i.test(s)) {
+    try {
+      const url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`)
+      return matchBrandByHost(url.hostname)
+    } catch {
+      return null
+    }
+  }
+
+  const fileMatch = s.match(/^ytdlp_([^/_\\]+)/i)
+  if (fileMatch) {
+    return matchBrandByHost(fileMatch[1])
+  }
+
+  return null
 }
